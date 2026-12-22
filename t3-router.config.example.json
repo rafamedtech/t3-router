@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": "0.3.0-sample",
+  "project": "proyecto-de-ejemplo",
+  "runtimeMode": "auto-accept-edits",
+  "executionMode": "thread",
+  "defaultRoute": "claude-general",
+  "routes": [
+    {
+      "id": "claude-general",
+      "instance": "claudeAgent",
+      "tier": "advanced",
+      "model": "demo-advanced",
+      "enabled": true,
+      "capabilities": ["repo-read", "repo-write", "tools", "task-read"],
+      "maxRisk": "high"
+    },
+    {
+      "id": "codex-rapido",
+      "instance": "codex",
+      "tier": "economy",
+      "model": "demo-fast",
+      "options": { "reasoningEffort": "medium" },
+      "enabled": true,
+      "capabilities": ["repo-read", "repo-write", "tools", "task-read"],
+      "maxRisk": "medium"
+    }
+  ],
+  "rules": [
+    {
+      "id": "alto-riesgo",
+      "when": { "risk": ["high"] },
+      "tier": "advanced",
+      "reason": "El riesgo alto requiere revisión avanzada."
+    },
+    {
+      "id": "cambio-simple",
+      "when": { "kinds": ["bugfix", "docs"], "complexity": ["low"], "risk": ["low"] },
+      "tier": "economy",
+      "reason": "Cambio acotado de baja complejidad."
+    }
+  ]
+}

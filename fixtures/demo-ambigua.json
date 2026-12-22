@@ -1,0 +1,8 @@
+{
+  "id": "DEMO-03",
+  "kind": "unknown",
+  "complexity": "medium",
+  "risk": "medium",
+  "requiredCapabilities": ["repo-read"],
+  "uncertain": true
+}

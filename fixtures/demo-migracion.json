@@ -1,0 +1,7 @@
+{
+  "id": "DEMO-02",
+  "kind": "migration",
+  "complexity": "high",
+  "risk": "high",
+  "requiredCapabilities": ["repo-read", "repo-write", "tools"]
+}

@@ -1,0 +1,358 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { run } from "../src/run.ts";
+
+const root = join(import.meta.dirname, "..");
+const fixture = (name: string) => join(root, "fixtures", name);
+const readExample = async () => JSON.parse(await readFile(join(root, "t3-router.config.example.json"), "utf8"));
+
+let dir: string;
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "t3-router-"));
+});
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
+async function write(name: string, value: unknown) {
+  const path = join(dir, name);
+  await writeFile(path, typeof value === "string" ? value : JSON.stringify(value));
+  return path;
+}
+
+async function cli(...argv: string[]) {
+  let stdout = "";
+  let stderr = "";
+  const code = await run(argv, { stdout: (text) => (stdout += text), stderr: (text) => (stderr += text) });
+  return { code, stderr, body: stdout ? JSON.parse(stdout) : null };
+}
+
+let inputs: { config: string; task: string; plan: string; inventory: string };
+const args = (changes: Partial<typeof inputs> = {}) =>
+  Object.entries({ ...inputs, ...changes }).flatMap(([name, path]) => [`--${name}`, path]);
+
+beforeEach(() => {
+  inputs = {
+    config: join(root, "t3-router.config.example.json"),
+    task: fixture("demo-bugfix.json"),
+    plan: fixture("plan.md"),
+    inventory: fixture("inventory.json"),
+  };
+});
+
+describe("decide", () => {
+  test("propone la ruta con un requestId estable", async () => {
+    const first = await cli("decide", ...args());
+    expect(first).toMatchObject({ code: 0, body: { status: "proposed", route: { id: "codex-rapido" } } });
+    expect(first.body).toMatchObject({
+      confidence: "high",
+      route: { tier: "economy" },
+      alternative: { id: "claude-general", tier: "advanced" },
+    });
+    expect(first.body.confidenceReason).toContain("cambio-simple");
+    expect(first.body.requestId).toMatch(/^t3r-[0-9a-f]{32}$/);
+    expect((await cli("decide", ...args())).body.requestId).toBe(first.body.requestId);
+  });
+
+  test("exige plan e inventario", async () => {
+    expect((await cli("decide", "--task", inputs.task, "--inventory", inputs.inventory)).code).toBe(2);
+    expect((await cli("decide", "--task", inputs.task, "--plan", inputs.plan)).code).toBe(2);
+    expect((await cli("decide", ...args({ plan: await write("empty.md", " \n") }))).code).toBe(2);
+  });
+
+  test("no propone una ruta cuyo modelo no está en el inventario", async () => {
+    const inventory = JSON.parse(await readFile(inputs.inventory, "utf8"));
+    inventory.providers[0].models = [];
+    const partial = await write("partial.json", inventory);
+    const { body } = await cli("decide", ...args({ inventory: partial }));
+    expect(body.route.id).toBe("claude-general");
+    expect(body.reason).toContain("usa un modelo que no está en el inventario: demo-fast");
+
+    const combined = await cli("decide", ...args({ inventory: partial }), "--inventory", inputs.inventory);
+    expect(combined.body.route.id).toBe("codex-rapido");
+  });
+
+  test("no propone una instancia deshabilitada ni desconocida", async () => {
+    const config = await readExample();
+    config.routes.push({ ...config.routes[0], id: "kiro", instance: "kiro", model: "default" });
+    config.routes.push({ ...config.routes[0], id: "otra", instance: "otra" });
+    const path = await write("instances.json", config);
+    for (const [route, reason] of [
+      ["kiro", "Provider instance is disabled."],
+      ["otra", "no está en el inventario: otra"],
+    ] as const) {
+      const { code, body } = await cli("decide", ...args({ config: path }), "--route", route);
+      expect(code).toBe(3);
+      expect(body).toMatchObject({ status: "needs-review", route: null, requestId: null });
+      expect(body.reason).toContain(reason);
+    }
+  });
+});
+
+describe("request", () => {
+  const confirmed = async (...extra: string[]): Promise<string> =>
+    (await cli("decide", ...args(), ...extra)).body.requestId;
+  /** Registro sin envíos: aún no existe el archivo. `request` lo crea con su reserva. */
+  const noLog = () => ["--log", join(dir, randomUUID(), "registro.jsonl")];
+
+  test("«implementa» prepara la ruta mostrada, sin incluir el plan", async () => {
+    const id = await confirmed();
+    const { code, body } = await cli("request", ...args(), ...noLog(), "--confirm", id);
+    expect(code).toBe(0);
+    expect(body).toEqual({
+      project: "proyecto-de-ejemplo",
+      policyVersion: "0.3.0-sample",
+      tool: "t3_thread_launch",
+      arguments: {
+        title: "DEMO-01",
+        clientRequestId: id,
+        modelSelection: { instanceId: "codex", model: "demo-fast", options: { reasoningEffort: "medium" } },
+        runtimeMode: "auto-accept-edits",
+      },
+      expectedExecutedModels: ["demo-fast"],
+    });
+  });
+
+  test("«implementa con X» usa X", async () => {
+    const id = await confirmed("--route", "claude-general");
+    const { code, body } = await cli("request", ...args(), ...noLog(), "--route", "claude-general", "--confirm", id);
+    expect(code).toBe(0);
+    expect(body.arguments.modelSelection).toEqual({ instanceId: "claudeAgent", model: "demo-advanced" });
+  });
+
+  test("sin confirmación no prepara nada", async () => {
+    expect(await cli("request", ...args(), ...noLog())).toMatchObject({ code: 2, body: null });
+  });
+
+  test("exige el registro de envíos", async () => {
+    const id = await confirmed();
+    const result = await cli("request", ...args(), "--confirm", id);
+    expect(result).toMatchObject({ code: 2, body: null });
+    expect(result.stderr).toContain("--log");
+  });
+
+  const entry = (requestId: string, threadId: string, status: string, loggedAt: string) => ({
+    loggedAt,
+    status,
+    reason: "-",
+    project: "proyecto-de-ejemplo",
+    taskId: "DEMO-01",
+    requestId,
+    threadId,
+  });
+  const registry = (name: string, lines: (object | string)[]) =>
+    write(name, lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n") + "\n");
+
+  test("se detiene y muestra el envío anterior si el requestId ya está en el registro", async () => {
+    const id = await confirmed();
+    const log = await registry("repetido.jsonl", [
+      entry("t3r-otro", "hilo-ajeno", "verified", "2026-12-17T20:00:00.000Z"),
+      entry(id, "hilo-1", "unverified", "2026-12-17T22:03:00.000Z"),
+      entry(id, "hilo-1", "verified", "2026-12-17T22:04:00.000Z"),
+    ]);
+    const before = await readFile(log, "utf8");
+    const { code, body, stderr } = await cli("request", ...args(), "--log", log, "--confirm", id);
+    expect(code).toBe(3);
+    expect(stderr).toBe("");
+    expect(body).toMatchObject({ status: "needs-review", route: null, requestId: id });
+    expect(body).not.toHaveProperty("arguments");
+    expect(body.reason).toContain("--attempt 2");
+    expect(body.previousDispatches).toEqual([
+      { threadId: "hilo-1", status: "unverified", loggedAt: "2026-12-17T22:03:00.000Z" },
+      { threadId: "hilo-1", status: "verified", loggedAt: "2026-12-17T22:04:00.000Z" },
+    ]);
+    expect(await readFile(log, "utf8")).toBe(before);
+  });
+
+  test("--attempt 2 da otro requestId y permite un envío nuevo a propósito", async () => {
+    const id = await confirmed();
+    const log = await registry("intento.jsonl", [entry(id, "hilo-1", "verified", "2026-12-17T22:04:00.000Z")]);
+    const second = await confirmed("--attempt", "2");
+    expect(second).not.toBe(id);
+    const { code, body } = await cli("request", ...args(), "--log", log, "--attempt", "2", "--confirm", second);
+    expect(code).toBe(0);
+    expect(body.arguments.clientRequestId).toBe(second);
+  });
+
+  test("salta y avisa las líneas corruptas del registro sin perder las demás", async () => {
+    const id = await confirmed();
+    const log = await registry("corrupto.jsonl", [
+      "{no es json",
+      { requestId: id, dato: "sin threadId" },
+      entry(id, "hilo-1", "verified", "2026-12-17T22:04:00.000Z"),
+      "",
+    ]);
+    const { code, body, stderr } = await cli("request", ...args(), "--log", log, "--confirm", id);
+    expect(code).toBe(3);
+    expect(body.previousDispatches).toEqual([
+      { threadId: "hilo-1", status: "verified", loggedAt: "2026-12-17T22:04:00.000Z" },
+    ]);
+    expect(stderr).toContain("línea 1");
+    expect(stderr).toContain("línea 2");
+    expect(stderr).not.toContain("línea 4");
+    expect(stderr).not.toContain("sin threadId");
+  });
+
+  test("sin una entrada con el mismo requestId sigue igual", async () => {
+    const id = await confirmed();
+    const log = await registry("ajeno.jsonl", [entry("t3r-otro", "hilo-ajeno", "verified", "2026-12-17T20:00:00.000Z")]);
+    expect(await cli("request", ...args(), "--log", log, "--confirm", id)).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  test("un registro ilegible es un error de entrada", async () => {
+    const id = await confirmed();
+    const result = await cli("request", ...args(), "--log", dir, "--confirm", id);
+    expect(result).toMatchObject({ code: 2, body: null });
+    expect(result.stderr).toContain("No se pudo leer el registro");
+  });
+
+  async function expectStop(id: string, changes: Partial<typeof inputs>, ...extra: string[]) {
+    const { code, body } = await cli("request", ...args(changes), ...noLog(), ...extra, "--confirm", id);
+    expect(code).toBe(3);
+    expect(body).toMatchObject({ status: "needs-review", route: null, confidence: "low" });
+    expect(body).not.toHaveProperty("arguments");
+    return body;
+  }
+
+  test("se detiene si cambió el plan, la ruta o el intento", async () => {
+    const id = await confirmed();
+    await expectStop(id, { plan: await write("plan.md", "Otro plan") });
+    await expectStop(id, {}, "--route", "claude-general");
+    await expectStop(id, {}, "--attempt", "2");
+  });
+
+  test("se detiene si la misma ruta ahora apunta a otro modelo, modelo efectivo, opción o permiso", async () => {
+    const id = await confirmed();
+    const changes = [
+      (config: any) => (config.routes[1].model = "demo-standard"),
+      (config: any) => (config.routes[1].executedModels = ["demo-fast", "demo-standard"]),
+      (config: any) => (config.routes[1].options = { reasoningEffort: "high" }),
+      (config: any) => (config.runtimeMode = "full-access"),
+    ];
+    for (const [index, change] of changes.entries()) {
+      const config = await readExample();
+      change(config);
+      await expectStop(id, { config: await write(`changed-${index}.json`, config) });
+    }
+  });
+
+  test("si el modelo confirmado ya no está, propone la alternativa sin prepararla", async () => {
+    const id = await confirmed();
+    const inventory = JSON.parse(await readFile(inputs.inventory, "utf8"));
+    inventory.providers[0].models = [];
+    const body = await expectStop(id, { inventory: await write("gone.json", inventory) });
+    expect(body.alternative.id).toBe("claude-general");
+  });
+});
+
+describe("verify", () => {
+  const request = {
+    project: "demo",
+    policyVersion: "p-1",
+    tool: "t3_thread_launch",
+    arguments: {
+      title: "T",
+      clientRequestId: "t3r-1",
+      modelSelection: { instanceId: "antigravity", model: "demo-reasoning", options: { thought_level: "high" } },
+      runtimeMode: "auto-accept-edits",
+    },
+    expectedExecutedModels: ["demo-reasoning-high"],
+  };
+  const launch = {
+    threadId: "hilo",
+    runId: "turno-1",
+    modelSelection: {
+      instanceId: "antigravity",
+      model: "demo-reasoning",
+      options: [{ id: "thought_level", value: "high" }],
+    },
+    status: "preparing",
+  };
+  const firstRun = {
+    runId: "turno-1",
+    status: "completed",
+    providerInstanceId: "antigravity",
+    model: "demo-reasoning",
+    executedModel: "demo-reasoning-high",
+  };
+  const read = (run: object, thread: object = {}) => ({
+    thread: { threadId: "hilo", runtimeMode: "auto-accept-edits", model: "se-ignora", ...thread },
+    recentRuns: [{ ...firstRun, runId: "turno-2", executedModel: "otro" }, { ...firstRun, ...run }],
+  });
+
+  async function verify(launchValue: object, threadValue?: object, ...extra: string[]) {
+    const thread = threadValue ? ["--thread", await write("thread.json", threadValue)] : [];
+    return cli(
+      "verify",
+      "--request",
+      await write("request.json", request),
+      "--launch",
+      await write("launch.json", launchValue),
+      ...thread,
+      ...extra,
+    );
+  }
+
+  test("verifica el turno inicial por su modelo efectivo", async () => {
+    expect(await verify(launch, read({}))).toMatchObject({
+      code: 0,
+      body: { status: "verified", executedModel: "demo-reasoning-high", requestId: "t3r-1" },
+    });
+  });
+
+  test("detecta un hilo anterior devuelto con otra ruta", async () => {
+    const reused = { ...launch, modelSelection: { instanceId: "codex", model: "demo-fast" } };
+    expect(await verify(reused, read({}))).toMatchObject({ code: 3, body: { status: "mismatch" } });
+  });
+
+  test("detecta una opción del modelo que T3 no aplicó", async () => {
+    const changed = { ...launch, modelSelection: { ...launch.modelSelection, options: [] } };
+    expect(await verify(changed, read({}))).toMatchObject({ code: 3, body: { status: "mismatch" } });
+  });
+
+  test.each([
+    ["otro modelo efectivo", { executedModel: "demo-reasoning" }, {}],
+    ["otro modelo en el turno", { model: "otro" }, {}],
+    ["otro proveedor en el turno", { providerInstanceId: "codex" }, {}],
+    ["otro permiso", {}, { runtimeMode: "full-access" }],
+    ["otro hilo", {}, { threadId: "ajeno" }],
+  ])("rechaza %s", async (_name, run, thread) => {
+    expect(await verify(launch, read(run, thread))).toMatchObject({ code: 3, body: { status: "mismatch" } });
+  });
+
+  test("--log agrega una línea por verificación con ruta, versión, tiempo y resultado", async () => {
+    const log = join(dir, "estado", "registro.jsonl");
+    await verify(launch, undefined, "--log", log);
+    await verify(launch, read({ startedAt: "2026-01-01T00:00:00Z" }), "--log", log);
+    const lines = (await readFile(log, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(lines.map(({ status }) => status)).toEqual(["unverified", "verified"]);
+    expect(lines[1]).toMatchObject({
+      loggedAt: expect.any(String),
+      project: "demo",
+      taskId: "T",
+      policyVersion: "p-1",
+      instance: "antigravity",
+      model: "demo-reasoning",
+      startedAt: "2026-01-01T00:00:00Z",
+    });
+  });
+
+  test("si el registro falla, avisa y conserva el resultado", async () => {
+    const result = await verify(launch, read({}), "--log", dir);
+    expect(result).toMatchObject({ code: 0, body: { status: "verified" } });
+    expect(result.stderr).toContain("No se pudo escribir el registro");
+  });
+
+  test("sin evidencia del modelo efectivo no da éxito", async () => {
+    expect(await verify(launch)).toMatchObject({ code: 3, body: { status: "unverified" } });
+    expect(await verify(launch, read({ executedModel: undefined }))).toMatchObject({
+      code: 3,
+      body: { status: "unverified" },
+    });
+    expect(await verify(launch, read({ runId: "turno-0" }))).toMatchObject({
+      code: 3,
+      body: { status: "unverified" },
+    });
+  });
+});

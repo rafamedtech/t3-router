@@ -1,0 +1,209 @@
+# T3 Router
+
+Propone un par agente/modelo para cada tarea de T3 Code según reglas locales. Es un paquete independiente: la configuración de cada proyecto vive fuera del código.
+
+El CLI clasifica una ficha mínima, comprueba la disponibilidad de la ruta y reserva el envío tras la confirmación del usuario. El agente de T3 Code lanza el trabajo y aporta la evidencia para verificarlo. Puedes probar el motor sin cuenta, sin Notion y sin abrir hilos.
+
+## Prueba local
+
+Con Node.js 24 y pnpm instalados, ejecuta desde la raíz del repositorio:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dry-run
+node src/cli.ts decide --config t3-router.config.example.json \
+  --task fixtures/demo-bugfix.json --plan fixtures/plan.md --inventory fixtures/inventory.json
+```
+
+El ejemplo devuelve una propuesta para `DEMO-01`. El inventario es ficticio. No uses la propuesta de muestra para enviar trabajo real. Para probar el caso que requiere revisión, sustituye la ficha por `fixtures/demo-ambigua.json`. El código de salida esperado es 3.
+
+## Requisitos
+
+| Herramienta | Versión | Dónde se fija |
+| --- | --- | --- |
+| Node.js | 24 LTS (24.11.1 o posterior) | `.node-version`, `engines` |
+| pnpm | 10.34.9 | `packageManager` |
+| TypeScript, Vitest, Zod | exactas | `package.json`, `pnpm-lock.yaml` |
+
+## Verificar desde un checkout limpio
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm dry-run
+node dist/cli.js --help
+```
+
+La instalación necesita red o la caché de pnpm. Lo demás funciona sin red.
+
+`t3.json` agrega la acción manual **Dry run** en T3 Code. No se ejecuta al crear worktrees.
+
+## Uso desde un hilo de T3 Code
+
+Con la skill instalada y el proyecto registrado, puedes trabajar desde un hilo de T3 Code:
+
+1. Pide un plan: «Usa t3-router y prepara el plan para conservar el filtro al cambiar de página». Al final aparece «Agente / modelo propuesto». Nada se ejecuta.
+2. Ordena «implementa este plan», o «implementa con <modelo>» para cambiar la ruta. Se lanza un ejecutor (un hilo nuevo, por defecto) y el agente informa si corrió el modelo confirmado.
+
+Para elegir a mano, usa «implementa con <modelo>». El router solo interviene con un proyecto activo o un archivo local completo.
+
+## Instalación global de usuario
+
+Desde este repositorio, después de instalar las dependencias, elige una configuración completa de confianza como base. La primera instalación copia sus reglas, rutas y modo de ejecución a `~/.config/t3-router/config.json`, excluyendo la identidad y los permisos. El ejemplo del repo solo sirve para pruebas.
+
+```sh
+pnpm setup:global /ruta/al/t3-router.config.json
+t3-router init /ruta/al/proyecto
+t3-router projects
+t3-router doctor
+```
+
+Incluye `~/.local/bin` en PATH. Los enlaces de usuario en `~/.agents/skills` y `~/.claude/skills` apuntan a la misma skill de este checkout. El CLI apunta a `dist/cli.js`. Mantén el checkout en su ubicación. Los cambios en la skill se ven directamente al recargar el proveedor o abrir sesión. Para actualizar tras cambiar el código, ejecuta **`pnpm update:global`** en este repo. Comprueba tipos, pruebas, muestra y proyectos antes de compilar. Para reparar enlaces ausentes usa `pnpm setup:global` sin argumento. Se conservan los archivos ajenos y la configuración existente.
+
+### Registrar y migrar
+
+- `init` registra la ruta real en `~/.config/t3-router/projects/`. Sin archivo previo toma el nombre de la carpeta y permisos `approval-required`. Con archivo completo conserva identidad, permisos y diferencias respecto de la base. Rechaza duplicados. No modifica el repo consumidor.
+- Al migrar, guarda una copia privada del archivo completo fuera del proyecto y retíralo de la raíz después de registrar. Comprueba `t3-router config show` desde el proyecto y compara con la configuración anterior. Separa las instrucciones particulares en `.claude/t3-router.md` y elimina las copias locales de la skill una vez verificada la global. Conserva el registro de envíos.
+- `enabled: false` desactiva la entrada. `children: true` extiende la activación a subdirectorios, incluso repos hijos. Gana la raíz registrada más cercana. Un worktree externo requiere su propia configuración. Para volver al flujo anterior restaura el archivo completo y la skill respaldada y desactiva la entrada.
+- No compartas la salida de `config show` ni subas configuraciones privadas al repositorio.
+
+### Prioridad y perfiles
+
+`--config` elige un archivo completo de forma explícita. Un archivo completo en la raíz funciona por sí solo, incluso sin registro. Para heredar usa un archivo parcial sin `project` ni `runtimeMode`. La prioridad de menor a mayor es `defaults`, perfil opcional de `profiles`, `overrides` del registro y archivo local parcial. Las listas se reemplazan completas. Se valida el resultado antes de decidir. Una referencia inválida detiene la operación.
+
+Ejemplo de entrada privada para un workspace ficticio, con un perfil definido en `config.json` como `"profiles": {"desarrollo": {"executionMode": "delegate"}}` junto a `defaults`.
+
+```json
+{
+  "root": "/ruta/demo",
+  "project": "demo",
+  "enabled": true,
+  "children": true,
+  "runtimeMode": "approval-required",
+  "profile": "desarrollo",
+  "overrides": {}
+}
+```
+
+## Uso manual del CLI
+
+```sh
+cp t3-router.config.example.json t3-router.config.json
+pnpm build
+```
+
+Git ignora `t3-router.config.json`. Usa `--config <ruta>` para otra ubicación.
+
+1. **Proponer.** Guarda la respuesta de `orchestrator_capabilities` en un archivo y ejecuta:
+
+   ```sh
+   node dist/cli.js decide --task ficha.json --plan plan.md --inventory inventario.json
+   ```
+
+   Muestra la ruta, el modo, el checkout, los permisos, el motivo y un `requestId`. No ejecuta nada.
+
+2. **Confirmar.** Con la orden «implementa este plan», guarda ese `requestId` en la variable `REQUEST_ID` y úsalo para reservar el envío:
+
+   ```sh
+   node dist/cli.js request --task ficha.json --plan plan.md --inventory inventario.json --confirm "$REQUEST_ID" \
+     --log ~/.local/state/t3-router/registro.jsonl > request.json
+   ```
+
+   Para «implementa con X», repite los dos pasos con `--route X`. Si el plan, la ruta, el modelo, los permisos, el modo, el checkout o el intento cambiaron, el comando se detiene y muestra la propuesta actual.
+
+   `--log` es obligatorio en `request` y no tiene valor por defecto: es el mismo registro que escribe `verify`. Antes de entregar la solicitud, `request` agrega una reserva (`prepared`): ejecútalo una vez y justo antes de enviar. Si ya hay una línea del mismo trabajo, en cualquier modo, se detiene con código 3 y muestra los envíos anteriores en `previousDispatches`, sin preparar nada. Si no puede escribir la reserva, tampoco entrega la solicitud. Si el archivo no existe, no hay envíos. Una línea corrupta se salta con un aviso en stderr.
+
+3. **Enviar.** Llama una sola vez a la herramienta que indica `tool`. Para un subagente, sigue «Lanzar un subagente» de la skill. Para un hilo, la [skill](.claude/skills/t3-router/SKILL.md) identifica al orquestador y a sus ejecutores con una clave común, por ejemplo `[Orquestador · 1234abcd] Catálogo` y `[Ejecutor · 1234abcd] DEMO-17`. Para `t3_thread_launch` adapta el título en una copia de `arguments` y antepone al plan una cabecera de coordinación con la tarea, el `requestId`, el enlace real de T3 al orquestador y sus IDs completos de hilo y entorno disponibles. Conserva la solicitud original para verificar. Guarda `launch.json` y la asociación de solicitud, hilo ejecutor y turno.
+
+4. **Comprobar.** Guarda las respuestas de `t3_thread_launch` y `t3_thread_read`:
+
+   ```sh
+   node dist/cli.js verify --request request.json --launch launch.json --thread thread.json --log ~/.local/state/t3-router/registro.jsonl
+   ```
+
+   Solo `verified` significa que corrió el modelo confirmado. No dice si el trabajo está bien hecho.
+
+   `--log` agrega una línea JSON con proyecto, tarea, ruta, versión de la política, tiempos y resultado. No guarda el plan ni la ficha. Consérvalo mientras necesites detectar envíos repetidos.
+
+El ejecutor informa cambios, pruebas, decisiones pendientes y tareas detectadas al cerrar cada turno. El orquestador transmite las respuestas del usuario al mismo ejecutor y revisa el nuevo resultado. Este intercambio depende de las herramientas de T3 y de la skill. El CLI por sí solo no envía mensajes.
+
+T3 puede omitir `delegatedFrom`. El primer mensaje del ejecutor o del hilo de análisis conserva el ID completo de retorno y el enlace del orquestador cuando T3 lo proporciona. Para comprobar el origen, lee esa cabecera con `t3_thread_read` desde `afterPosition: -1`. En el orquestador, contrasta el `senderThreadId` de cada informe con el ID devuelto por `t3_thread_launch`. Si hay discrepancias, suspende el reenvío de decisiones hasta aclararlas.
+
+Si aparece un problema independiente, el orquestador propone una tarea con evidencia. Al aprobar la propuesta, abre un hilo `[Impacto · 1234abcd] DEMO-17/H1 · Validar precios` con su propia instancia y modelo. Ese hilo ejecuta la skill `impacto` del proyecto en modo de solo lectura y devuelve el plan. Aprobar el análisis no autoriza modificar tareas ni implementar. Si el proyecto carece de `impacto`, el orquestador informa el bloqueo.
+
+Si el envío falla sin respuesta clara, no lo repitas: T3 puede crear otro ejecutor con el mismo identificador. Busca el hilo, léelo desde `afterPosition: -1` y ejecuta `verify` con `--request`, `--thread` y `--log`, sin `--launch`. Solo registra el hilo si recibió el `requestId`. Sin esa evidencia, el envío queda bloqueado. Usa `--attempt 2` solo para repetir a propósito: da otro `requestId`, que no está en el registro.
+
+### Modo de ejecución
+
+El modo decide quién ejecuta el plan, no el modelo. Se fija con `executionMode` en la configuración o con `--mode` en `decide` y `request`.
+
+| Modo | Ejecutor | Evidencia |
+| --- | --- | --- |
+| `thread` (por defecto) | Hilo independiente, `t3_thread_launch` | Modelo, opciones y permisos |
+| `delegate` | Subagente gestionado por T3, `delegate_task`; admite otro proveedor | Lo anterior, más orquestador y checkout |
+| `native` | Subagente del propio proveedor, con la ruta del orquestador | Incompleta: siempre `unverified` |
+
+`--checkout` acepta `current` (por defecto), la ruta absoluta del worktree donde ya trabaja el orquestador o `new-worktree`, solo con `delegate`. Un worktree nuevo sale del commit actual, sin cambios locales. Los otros dos comparten archivos con el orquestador y no aíslan los cambios.
+
+`delegate` y `native` necesitan en el inventario `parentThreadId`, `inheritedProviderInstanceId`, `inheritedModel`, `inheritedOptions` y `runtimeMode` de `orchestrator_capabilities`. Si el modo no puede cumplir la ruta o los permisos, el resultado es `needs-review`.
+
+Para comprobar un subagente agrega `--status task.json`, con la respuesta de `task_status`. `childState` indica si trabaja, espera una respuesta o terminó, y `alreadyLogged` señala un turno ya registrado.
+
+**Volver al modo histórico:** quita `executionMode` o usa `--mode thread`. El registro sigue evitando reenvíos entre modos. Si además vuelves a un CLI anterior, quita antes `executionMode`, porque rechaza ese campo, y revisa a mano los envíos `delegate` y `native`: ese CLI no los reconoce. No borres el registro mientras haya envíos sin cerrar.
+
+`--dry-run --fixture <ficha>` da una decisión de muestra sin plan ni inventario.
+
+| Código | Significado |
+| --- | --- |
+| 0 | Ruta propuesta, solicitud preparada o modelo verificado |
+| 2 | Argumentos o archivos inválidos |
+| 3 | Hay que detenerse: requiere revisión, confirmación o verificación |
+
+### Configuración
+
+- `runtimeMode`: permisos del hilo nuevo. T3 no permite superar los del hilo que lo crea: para `full-access`, el orquestador también debe correr en `full-access`.
+- `executionMode`: `thread`, `delegate` o `native`. Si falta, `thread`.
+- `routes`: catálogo de instancia + modelo, con capacidades, riesgo máximo (`maxRisk`) y opciones del modelo (`options`).
+- `executedModels`: nombres que T3 informa como modelo efectivo, si no coinciden con `model`. Usa solo alias que hayas verificado.
+- `routes[].tier` es opcional. Cada proyecto agrupa sus modelos en `economy`, `standard` o `advanced`. El nivel no cambia los límites de riesgo.
+- Cada regla de `rules` indica exactamente un destino, `route` o `tier`. En `when` se combinan `kinds`, `complexity` y `risk`. Deben cumplirse todos los filtros presentes. Dentro de cada lista basta una coincidencia. Un nivel de destino debe tener rutas en el catálogo.
+- Gana la primera regla compatible. Dentro de un nivel se respeta el orden de `routes`.
+- `defaultRoute`: ruta cuando ninguna regla aplica.
+
+Los nombres de modelo son ilustrativos. Confirma los identificadores y opciones en el inventario de tu proveedor antes de configurar las rutas.
+
+### Ficha de tarea
+
+Solo admite `id`, `kind`, `complexity`, `risk`, `requiredCapabilities`, `uncertain` y `manualRoute`. Cualquier otro campo se rechaza, para que no entren contenido, datos de clientes ni historial. Las fichas de `fixtures/` son ficticias.
+
+### Precedencia
+
+Riesgo máximo, capacidades y disponibilidad filtran todas las rutas. Una selección manual compatible prevalece incluso si la ficha es incierta. Una selección incompatible o una ficha incierta sin selección manual produce `needs-review`.
+
+`decide` y `--dry-run` explican la confianza en la selección con `confidence` y `confidenceReason`. Es alta (`high`) para una selección manual válida o la primera coincidencia sin descartes, media (`medium`) al descartar candidatas previas o usar la ruta por defecto y baja (`low`) cuando se requiere revisión. No estima la probabilidad de éxito de la implementación.
+
+`alternative` muestra la siguiente ruta distinta y compatible de las reglas aplicables o de la ruta por defecto. Si no existe, vale `null`. Para elegirla, repite `decide` con `--route <id>` y usa ese mismo argumento y la nueva confirmación en `request`. Nunca se reintenta automáticamente. El modo de muestra omite la comprobación de inventario para ambas rutas.
+
+## Estructura
+
+| Ruta | Contenido |
+| --- | --- |
+| `src/cli.ts`, `src/run.ts` | CLI |
+| `src/policy.ts` | Política, sin entrada ni salida |
+| `src/adapters/` | Ficha de la tarea, inventario de T3, registro de envíos, y preparación (`t3-dispatch.ts`) y verificación (`t3-verify.ts`) del envío |
+| `src/schema.ts` | Contratos de configuración y ficha |
+| `.claude/skills/t3-router/` | Skill que une el plan, el CLI y T3 Code; `.agents/skills` la enlaza para Codex |
+| `src/global.ts` | Registro de proyectos y resolución de configuración |
+| `scripts/install-global.ts` | Instalación de los enlaces de usuario |
+
+## Integraciones y privacidad
+
+Puedes aportar una tarea en texto o leerla mediante una integración externa. Para usar Notion, conecta tu propia herramienta con los permisos mínimos. Mantén los enlaces, identificadores de bases de datos y credenciales fuera de Git. El motor solo necesita la ficha. La skill opcional `impacto` pertenece al proyecto que la proporciona.
+
+Consulta [Seguridad](SECURITY.md) para manejar los archivos de trabajo y [Contribuciones](CONTRIBUTING.md) para validar cambios.
+
+## Licencia
+
+[MIT](LICENSE). El campo `private` de `package.json` evita publicaciones accidentales en npm.

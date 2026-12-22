@@ -1,0 +1,22 @@
+{
+  "providers": [
+    {
+      "providerInstanceId": "codex",
+      "canRunChildTask": true,
+      "constraints": [],
+      "models": [{ "id": "demo-standard" }, { "id": "demo-fast" }]
+    },
+    {
+      "providerInstanceId": "claudeAgent",
+      "canRunChildTask": true,
+      "constraints": [],
+      "models": [{ "id": "demo-advanced" }, { "id": "demo-small" }]
+    },
+    {
+      "providerInstanceId": "kiro",
+      "canRunChildTask": false,
+      "constraints": ["Provider instance is disabled."],
+      "models": [{ "id": "default" }]
+    }
+  ]
+}

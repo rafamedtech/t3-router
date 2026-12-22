@@ -1,0 +1,7 @@
+{
+  "id": "DEMO-01",
+  "kind": "bugfix",
+  "complexity": "low",
+  "risk": "low",
+  "requiredCapabilities": ["repo-read", "repo-write"]
+}

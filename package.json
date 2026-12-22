@@ -1,0 +1,35 @@
+{
+  "name": "t3-router",
+  "version": "0.1.0",
+  "description": "Enrutador local de agente/modelo para T3 Code",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": "^24.11.1"
+  },
+  "bin": {
+    "t3-router": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "t3-router.config.example.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "setup:global": "pnpm build && node scripts/install-global.ts",
+    "update:global": "pnpm typecheck && pnpm test && pnpm dry-run && node --input-type=module -e \"import { checkProjects } from './src/global.ts'; await checkProjects()\" && pnpm setup:global",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dry-run": "node src/cli.ts --dry-run --config t3-router.config.example.json --fixture fixtures/demo-bugfix.json"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

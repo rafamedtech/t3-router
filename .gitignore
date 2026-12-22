@@ -1,0 +1,22 @@
+node_modules/
+dist/
+*.tgz
+.DS_Store
+.env*
+
+# Configuración local: puede contener IDs y rutas personales
+t3-router.config.json
+.claude/skills/notion-task-ops/sources.local.json
+.claude/settings.local.json
+sources.local.json
+*.local.json
+*.jsonl
+*.pem
+*.key
+/request.json
+/launch.json
+/thread.json
+/inventario.json
+/ficha.json
+/plan.md
+/task.json

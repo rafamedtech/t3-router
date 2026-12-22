@@ -1,0 +1,175 @@
+import * as z from "zod";
+
+export const levelSchema = z.enum(["low", "medium", "high"]);
+export type Level = z.infer<typeof levelSchema>;
+
+/** De menos a más permisos: el orden sirve para compararlos. */
+export const runtimeModeSchema = z.enum(["approval-required", "auto-accept-edits", "auto", "full-access"]);
+export type RuntimeMode = z.infer<typeof runtimeModeSchema>;
+
+/**
+ * Mecanismo que ejecuta el plan. No influye en la elección del modelo.
+ * - `thread`: hilo independiente con `t3_thread_launch`.
+ * - `delegate`: subagente gestionado por T3 con `delegate_task`.
+ * - `native`: subagente del propio proveedor. T3 no informa su modelo efectivo.
+ */
+export const executionModeSchema = z.enum(["thread", "delegate", "native"]);
+export type ExecutionMode = z.infer<typeof executionModeSchema>;
+
+const checkoutSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("current") }),
+  z.strictObject({ type: z.literal("existing-worktree"), path: z.string().min(1) }),
+  z.strictObject({ type: z.literal("new-worktree") }),
+]);
+export type Checkout = z.infer<typeof checkoutSchema>;
+
+const id = z.string().min(1);
+
+/** Opciones del modelo en T3 Code, por ejemplo `{ "effort": "high" }`. */
+const modelOptionsSchema = z.record(id, z.union([z.string(), z.boolean()]));
+
+/** Metadatos mínimos de una tarea. `strictObject` rechaza cualquier campo extra (contenido, clientes, historial). */
+export const taskSchema = z.strictObject({
+  id,
+  kind: id,
+  complexity: levelSchema,
+  risk: levelSchema,
+  requiredCapabilities: z.array(id),
+  uncertain: z.boolean().default(false),
+  manualRoute: id.optional(),
+});
+export type Task = z.infer<typeof taskSchema>;
+
+const tierSchema = z.enum(["economy", "standard", "advanced"]);
+
+export const routeSchema = z.strictObject({
+  id,
+  instance: id,
+  tier: tierSchema.optional(),
+  model: id,
+  options: modelOptionsSchema.optional(),
+  /** Nombres que T3 puede informar como modelo efectivo. Por defecto, solo `model`. */
+  executedModels: z.array(id).min(1).optional(),
+  enabled: z.boolean(),
+  capabilities: z.array(id),
+  maxRisk: levelSchema,
+});
+export type Route = z.infer<typeof routeSchema>;
+
+const ruleSchema = z.strictObject({
+  id,
+  when: z
+    .strictObject({
+      risk: z.array(levelSchema).min(1).optional(),
+      kinds: z.array(id).min(1).optional(),
+      complexity: z.array(levelSchema).min(1).optional(),
+    })
+    .refine((when) => when.kinds || when.complexity || when.risk, {
+      error: "indica kinds, complexity o risk",
+    }),
+  route: id.optional(),
+  tier: tierSchema.optional(),
+  reason: id,
+}).refine(({ route, tier }) => (route === undefined) !== (tier === undefined), {
+  error: "indica exactamente uno de route o tier",
+});
+
+export const configSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    policyVersion: id,
+    project: id,
+    /** Permisos del hilo nuevo. T3 no permite superar los del hilo que lo crea. */
+    runtimeMode: runtimeModeSchema,
+    /** Si falta, se conserva el modo histórico. `--mode` lo cambia para un envío. */
+    executionMode: executionModeSchema.default("thread"),
+    defaultRoute: id,
+    routes: z.array(routeSchema).min(1),
+    rules: z.array(ruleSchema),
+  })
+  .superRefine((config, ctx) => {
+    const routeIds = new Set<string>();
+    config.routes.forEach((route, index) => {
+      if (routeIds.has(route.id)) {
+        ctx.addIssue({ code: "custom", path: ["routes", index, "id"], message: `ruta duplicada: ${route.id}` });
+      }
+      routeIds.add(route.id);
+    });
+    if (!routeIds.has(config.defaultRoute)) {
+      ctx.addIssue({ code: "custom", path: ["defaultRoute"], message: `ruta inexistente: ${config.defaultRoute}` });
+    }
+    config.rules.forEach((rule, index) => {
+      if (rule.tier && !config.routes.some((route) => route.tier === rule.tier)) {
+        ctx.addIssue({ code: "custom", path: ["rules", index, "tier"], message: "nivel sin rutas" });
+      }
+      if (rule.route && !routeIds.has(rule.route)) {
+        ctx.addIssue({ code: "custom", path: ["rules", index, "route"], message: `ruta inexistente: ${rule.route}` });
+      }
+    });
+  });
+export type Config = z.infer<typeof configSchema>;
+
+const requestBase = {
+  project: id,
+  policyVersion: id,
+  /**
+   * Identifica el trabajo sin importar el modo ni el checkout. Si falta, es igual a `clientRequestId`,
+   * como en todas las solicitudes anteriores a los subagentes.
+   */
+  workId: id.optional(),
+  /** Si falta, el checkout del orquestador, como en las solicitudes anteriores. */
+  checkout: checkoutSchema.optional(),
+  /** Hilo que preparó la solicitud, si el inventario lo informa. */
+  orchestratorThreadId: id.optional(),
+  expectedExecutedModels: z.array(id).min(1),
+};
+
+/** Argumentos de `t3_thread_launch`, sin `message`: el agente agrega el plan confirmado. */
+const threadRequestSchema = z.strictObject({
+  ...requestBase,
+  tool: z.literal("t3_thread_launch"),
+  arguments: z.strictObject({
+    title: id,
+    clientRequestId: id,
+    modelSelection: z.strictObject({ instanceId: id, model: id, options: modelOptionsSchema.optional() }),
+    runtimeMode: runtimeModeSchema,
+    workspaceStrategy: z.strictObject({ type: z.literal("existing_worktree"), worktreePath: id }).optional(),
+  }),
+});
+
+/** Argumentos de `delegate_task`, sin `task`: el agente agrega el plan confirmado. */
+const delegateRequestSchema = z.strictObject({
+  ...requestBase,
+  orchestratorThreadId: id,
+  tool: z.literal("delegate_task"),
+  arguments: z.strictObject({
+    title: id,
+    clientRequestId: id,
+    role: z.literal("implementation"),
+    mode: z.literal("async"),
+    isolation: z.enum(["shared", "worktree"]),
+    /** `options` siempre va: si falta, T3 aplica las del orquestador. */
+    target: z.strictObject({ providerInstanceId: id, model: id, options: modelOptionsSchema }),
+    runtimeMode: runtimeModeSchema,
+  }),
+});
+
+/** Lo que debe cumplir el subagente nativo. Cada proveedor tiene su herramienta, así que no son sus argumentos. */
+const nativeRequestSchema = z.strictObject({
+  ...requestBase,
+  orchestratorThreadId: id,
+  tool: z.literal("native-subagent"),
+  arguments: z.strictObject({
+    title: id,
+    clientRequestId: id,
+    modelSelection: z.strictObject({ instanceId: id, model: id, options: modelOptionsSchema.optional() }),
+    runtimeMode: runtimeModeSchema,
+  }),
+});
+
+export const dispatchRequestSchema = z.discriminatedUnion("tool", [
+  threadRequestSchema,
+  delegateRequestSchema,
+  nativeRequestSchema,
+]);
+export type DispatchRequest = z.infer<typeof dispatchRequestSchema>;
