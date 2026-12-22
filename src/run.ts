@@ -27,7 +27,7 @@ El CLI nunca crea hilos ni subagentes, usa la red ni escribe en el gestor de tar
 recibe la orden llama a las herramientas de T3 con lo que el CLI prepara y comprueba.
 
 Uso:
-  t3-router init <directorio> | projects | config show | doctor
+  t3-router init <directorio> | projects | config show | extensions | doctor
   t3-router decide  --task <ficha.json> --plan <plan.md> --inventory <inv.json>
   t3-router request --task <ficha.json> --plan <plan.md> --inventory <inv.json> --confirm <requestId>
                     --log <registro.jsonl>
@@ -37,6 +37,7 @@ Uso:
   t3-router --dry-run --fixture <ficha.json>
 
 Comandos:
+  extensions  Lee las instrucciones Markdown de usuario y proyecto en orden. Salida privada.
   decide     Propone una ruta para el plan y da el requestId que la identifica.
              Incluye la confianza en la selección y una alternativa compatible, si existe.
   request    Tras la orden de implementar, reserva el envío en el registro y prepara los argumentos de la
@@ -302,7 +303,7 @@ export async function run(argv: string[], output: Output): Promise<number> {
       output.stdout(HELP);
       return 0;
     }
-    if (["init", "config", "doctor", "projects"].includes(argv[0] ?? "")) {
+    if (["init", "config", "doctor", "projects", "extensions"].includes(argv[0] ?? "")) {
       output.stdout(JSON.stringify(await management(argv), null, 2) + "\n");
       return 0;
     }

@@ -207,3 +207,19 @@ Consulta [Seguridad](SECURITY.md) para manejar los archivos de trabajo y [Contri
 ## Licencia
 
 [MIT](LICENSE). El campo `private` de `package.json` evita publicaciones accidentales en npm.
+
+## Extensiones Markdown opcionales
+
+La skill invoca `t3-router extensions` desde un proyecto activo. El comando devuelve JSON con los textos de usuario en el orden declarado y al final el anexo del proyecto `.claude/t3-router.md`, si existe. Sin extensiones devuelve una lista vacía. En un workspace registrado con `children: true` usa el anexo de la raíz registrada.
+
+Para personalizar el flujo, crea `~/.config/t3-router/extensions.json` fuera del repositorio y guarda los documentos en `~/.config/t3-router/extensions/`.
+
+```json
+{
+  "extensions": ["workflow.md", "~/.config/t3-router/extensions/review.md"]
+}
+```
+
+Por ejemplo, en `review.md` puedes pedir que el informe incluya las pruebas y sus resultados. Usa hasta 16 archivos Markdown regulares, sin enlaces individuales ni subdirectorios, de hasta 64 KiB cada uno. Revisa los textos antes de habilitarlos. El CLI no ejecuta Markdown ni modifica la política al leerlo. Un archivo vacío, ausente o inválido detiene la carga. El manifiesto es exclusivo del usuario. Los repositorios no pueden agregar rutas al manifiesto.
+
+La salida puede ser privada. No la publiques ni la adjuntes a incidencias. El agente interpreta estas preferencias dentro del alcance autorizado. La selección, los permisos, la confirmación y el control de duplicados siguen a cargo del flujo habitual.
