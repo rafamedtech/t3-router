@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as z from "zod";
-import { InputError, readJson, realDirectory } from "./files.ts";
+import { InputError, readJson, readText, realDirectory } from "./files.ts";
 import { configSchema, executionModeSchema, runtimeModeSchema, type Config } from "./schema.ts";
 
 const fields = z.strictObject(configSchema.shape);
@@ -72,6 +72,55 @@ async function effective(entry: Project, local: z.infer<typeof overrides> = {}) 
   });
 }
 
+async function registrationFor(root: string) {
+  return (await projects()).filter((item) => {
+    const rel = relative(item.root, root);
+    return !rel || (item.children && rel !== ".." && !rel.startsWith(`..${sep}`));
+  }).sort((a, b) => b.root.length - a.root.length)[0];
+}
+
+const manifest = z.strictObject({
+  extensions: z.array(z.string().regex(/^(?:~\/\.config\/t3-router\/extensions\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.md$/)).max(16),
+});
+const markdown = z.string().trim().min(1).max(65536).refine((text) => !text.includes("\0"));
+
+async function document(path: string, scope: "user" | "project") {
+  const file = await lstat(path);
+  if (!file.isFile() || file.size > 65536) throw new InputError("La extensión debe ser un archivo Markdown de hasta 64 KiB.");
+  const result = markdown.safeParse(await readText(path, "la extensión"));
+  if (!result.success) throw new InputError("Contenido Markdown vacío o inválido.");
+  return { scope, name: basename(path), text: result.data };
+}
+
+async function userExtensions() {
+  const path = join(home(), "extensions.json");
+  if (!(await exists(path))) return [];
+  const { extensions } = await readJson(path, manifest, "el manifiesto de extensiones");
+  const names = extensions.map((value) => basename(value));
+  if (new Set(names).size !== names.length) throw new InputError("Extensión repetida.");
+  const documents = [];
+  for (const name of names) {
+    const file = join(home(), "extensions", name);
+    if (!(await exists(file))) throw new InputError("Falta una extensión configurada.");
+    documents.push(await document(file, "user"));
+  }
+  return documents;
+}
+
+async function extensions() {
+  const cwd = await realDirectory(process.cwd(), "el proyecto");
+  const config = await resolveConfig(undefined, cwd);
+  const entry = await registrationFor(cwd);
+  const root = entry?.enabled && entry.project === config.project ? entry.root : cwd;
+  const documents = await userExtensions();
+  const annex = join(root, ".claude", "t3-router.md");
+  if (await exists(annex)) {
+    if (await realDirectoryOrFile(annex) !== annex) throw new InputError("El anexo debe estar en la raíz del proyecto.");
+    documents.push(await document(annex, "project"));
+  }
+  return { extensions: documents };
+}
+
 export async function resolveConfig(explicit?: string, cwd = process.cwd()): Promise<Config> {
   if (explicit !== undefined) return readJson(explicit, configSchema, "la configuración");
   const root = await realDirectory(cwd, "el proyecto");
@@ -79,10 +128,7 @@ export async function resolveConfig(explicit?: string, cwd = process.cwd()): Pro
   const local = await exists(path) ? await readJson(path, localFields, "la configuración local") : undefined;
   // Los archivos completos históricos conservan su comportamiento incluso sin instalación global.
   if (local?.project !== undefined || local?.runtimeMode !== undefined) return validate(local);
-  const entry = (await projects()).filter((item) => {
-    const rel = relative(item.root, root);
-    return !rel || (item.children && rel !== ".." && !rel.startsWith(`..${sep}`));
-  }).sort((a, b) => b.root.length - a.root.length)[0];
+  const entry = await registrationFor(root);
   if (!entry?.enabled) throw new InputError("Proyecto sin activar. Consulta t3-router projects o usa init.");
   if (entry.root !== root) {
     const parent = await resolveConfig(undefined, entry.root);
@@ -130,6 +176,7 @@ export function links(repo: string) {
 }
 
 export async function checkProjects() {
+  await userExtensions();
   const global = await defaults();
   validate({ ...global.defaults, project: "sample", runtimeMode: "approval-required" });
   for (const profile of Object.values(global.profiles)) {
@@ -165,13 +212,14 @@ export async function management(args: string[]) {
   const command = z.union([
     z.tuple([z.literal("config"), z.literal("show")]),
     z.tuple([z.literal("init"), z.string().min(1)]),
-    z.tuple([z.enum(["doctor", "projects"])]),
+    z.tuple([z.enum(["doctor", "projects", "extensions"])]),
   ]).safeParse(args);
   if (!command.success) throw new InputError("Comando inválido. Consulta --help.");
   const [action, path] = command.data;
   switch (action) {
     case "config": return resolveConfig();
     case "init": return init(path);
+    case "extensions": return extensions();
     case "doctor": return doctor();
     case "projects": return (await projects()).map(({ root, project, enabled, children, profile }) =>
       ({ root, project, enabled, children, profile }));
