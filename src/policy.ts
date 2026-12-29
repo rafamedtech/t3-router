@@ -16,8 +16,14 @@ export interface Decision {
 /** La política elige el modelo sin conocer el mecanismo de envío. */
 export type PolicyConfig = Omit<Config, "executionMode">;
 
+/** Motivo por el que se descarta una ruta. La política decide por `cause`; `message` solo se muestra. */
+export interface Incompatibility {
+  cause: "constraint" | "instance" | "missing-model";
+  message: string;
+}
+
 /** Motivo por el que una ruta no está disponible en T3 Code, o `null` si lo está. */
-export type Unavailability = (route: Route) => string | null;
+export type Unavailability = (route: Route) => Incompatibility | null;
 
 const levels: Record<Level, number> = { low: 0, medium: 1, high: 2 };
 
@@ -26,17 +32,19 @@ const summary = ({ id, instance, model, tier }: Route): RouteSummary => ({ id, i
 /**
  * Precedencia: límites, requisitos y disponibilidad filtran siempre; luego opción manual, regla
  * del proyecto y ruta por defecto. Una opción manual incompatible nunca se sustituye en silencio.
+ * Con `onMissingModel: "needs-review"`, tampoco la primera ruta elegible de una regla si falta su modelo.
  */
 export function decide(task: Task, config: PolicyConfig, unavailability: Unavailability = () => null): Decision {
   const { policyVersion } = config;
   const find = (id: string) => config.routes.find((route) => route.id === id);
 
-  const incompatibility = (route: Route | undefined): string | null => {
-    if (!route) return "no existe en el catálogo";
-    if (!route.enabled) return "está deshabilitada";
-    if (levels[task.risk] > levels[route.maxRisk]) return `no admite riesgo ${task.risk}`;
+  const constraint = (message: string): Incompatibility => ({ cause: "constraint", message });
+  const incompatibility = (route: Route | undefined): Incompatibility | null => {
+    if (!route) return constraint("no existe en el catálogo");
+    if (!route.enabled) return constraint("está deshabilitada");
+    if (levels[task.risk] > levels[route.maxRisk]) return constraint(`no admite riesgo ${task.risk}`);
     const missing = task.requiredCapabilities.filter((capability) => !route.capabilities.includes(capability));
-    if (missing.length > 0) return `le falta: ${missing.join(", ")}`;
+    if (missing.length > 0) return constraint(`le falta: ${missing.join(", ")}`);
     return unavailability(route);
   };
 
@@ -55,6 +63,7 @@ export function decide(task: Task, config: PolicyConfig, unavailability: Unavail
   const manualProblem = incompatibility(manual);
   const selected = manual && manualProblem === null ? manual : null;
   const skipped: string[] = [];
+  let missingModel: string | null = null;
   const seen = new Set<string>();
   const compatible = [];
   for (const candidate of candidates) {
@@ -65,8 +74,13 @@ export function decide(task: Task, config: PolicyConfig, unavailability: Unavail
     if (problem === null) {
       compatible.push(candidate);
       if (selected || compatible.length === 2) break;
-    } else if (compatible.length === 0) {
-      skipped.push(`Se descartó ${entry.id} (${id}): ${problem}.`);
+    } else if (compatible.length === 0 && missingModel === null) {
+      if (config.onMissingModel === "needs-review" && problem.cause === "missing-model" && !candidate.fallback) {
+        // Se sigue recorriendo solo para encontrar la alternativa que se ofrece.
+        missingModel = `La ruta ${entry.id} (${id}) ${problem.message}. onMissingModel exige revisión.`;
+      } else {
+        skipped.push(`Se descartó ${entry.id} (${id}): ${problem.message}.`);
+      }
     }
   }
 
@@ -78,13 +92,14 @@ export function decide(task: Task, config: PolicyConfig, unavailability: Unavail
   });
 
   if (task.manualRoute !== undefined) {
-    if (!selected) return review(`La selección manual ${task.manualRoute} ${manualProblem}.`);
+    if (!selected) return review(`La selección manual ${task.manualRoute} ${manualProblem?.message}.`);
     return {
       status: "proposed", route: summary(selected), reason: "Selección manual.", alternative, policyVersion,
       confidence: "high", confidenceReason: "La ruta elegida explícitamente cumple los requisitos.",
     };
   }
   if (task.uncertain) return review("Clasificación incierta: requiere selección manual.");
+  if (missingModel !== null) return review([...skipped, missingModel].join(" "));
   if (!first) return review(skipped.join(" "));
   return {
     status: "proposed",

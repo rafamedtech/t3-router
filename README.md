@@ -171,8 +171,25 @@ Para comprobar un subagente agrega `--status task.json`, con la respuesta de `ta
 - Cada regla de `rules` indica exactamente un destino, `route` o `tier`. En `when` se combinan `kinds`, `complexity` y `risk`. Deben cumplirse todos los filtros presentes. Dentro de cada lista basta una coincidencia. Un nivel de destino debe tener rutas en el catálogo.
 - Gana la primera regla compatible. Dentro de un nivel se respeta el orden de `routes`.
 - `defaultRoute`: ruta cuando ninguna regla aplica.
+- `onMissingModel`: `fallback` o `needs-review`. Si falta, `fallback`. Consulta [Modelo ausente](#modelo-ausente).
 
 Los nombres de modelo son ilustrativos. Confirma los identificadores y opciones en el inventario de tu proveedor antes de configurar las rutas.
+
+### Modelo ausente
+
+Por defecto, si el modelo de una regla no aparece en el inventario, se descarta esa ruta y se propone la siguiente compatible. Para detenerte y decidir tú, agrega esta opción a la configuración del proyecto:
+
+```json
+{ "onMissingModel": "needs-review" }
+```
+
+- Se aplica a la primera ruta elegible de las reglas que coinciden, con destino `route` o `tier`, antes de pasar a otra ruta, a otra regla o a `defaultRoute`. Una ruta es elegible si está habilitada, admite el riesgo y las capacidades de la tarea, y su instancia está disponible.
+- El resultado es `needs-review` con código 3, `route` y `requestId` en `null`, y el modelo ausente en `reason`. `request` se detiene igual, sin preparar la solicitud ni reservar el envío, aunque recibas una confirmación anterior.
+- `alternative` muestra una ruta compatible con la tarea, el inventario y el modo de ejecución, o `null`. Nunca se aplica sola: para usarla, repite `decide` con `--route <id>` y confirma.
+- La comprobación usa todos los `--inventory` combinados. La lista normal de T3 puede ser corta: antes de cambiar de ruta, agrega la respuesta de una búsqueda del modelo con otro `--inventory`.
+- No cambia la selección manual, las fichas inciertas, los demás descartes ni la falta de modelo en una candidata posterior a la elegida. Tampoco cambia el `requestId`. `--dry-run` no lee inventario, así que nunca detecta un modelo ausente.
+
+Antes de volver a una versión anterior del CLI, retira `onMissingModel` de todas las configuraciones, también de perfiles y registros: esas versiones rechazan el campo.
 
 ### Ficha de tarea
 
