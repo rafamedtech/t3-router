@@ -125,7 +125,48 @@ Git ignora `t3-router.config.json`. Usa `--config <ruta>` para otra ubicación.
 
    Solo `verified` significa que corrió el modelo confirmado. No dice si el trabajo está bien hecho.
 
-   `--log` agrega una línea JSON con proyecto, tarea, ruta, versión de la política, tiempos y resultado. No guarda el plan ni la ficha. Consérvalo mientras necesites detectar envíos repetidos.
+   `--log` agrega una línea JSON con proyecto, tarea, ruta, versión de la política, tiempos y resultado. Si el trabajo terminó y falta su cierre, la salida incluye `outcomePending: true`, que no se guarda. Conserva el registro mientras necesites detectar envíos repetidos.
+
+5. **Cerrar.** Al aceptar, rechazar o abandonar la entrega, guarda su resultado en `resultado.json` y agrégalo al registro:
+
+   ```json
+   {
+     "result": "accepted",
+     "criteriaTotal": 5,
+     "criteriaFirstPass": 4,
+     "corrections": 1,
+     "userInterventions": 0,
+     "cause": "executor"
+   }
+   ```
+
+   ```sh
+   node dist/cli.js outcome --work "$WORK_ID" --result resultado.json --log ~/.local/state/t3-router/registro.jsonl
+   ```
+
+   `WORK_ID` es el `workId` de `request.json` o de `verify`. Si `request.json` no lo trae, es su `clientRequestId`.
+
+   | Campo | Valor |
+   | --- | --- |
+   | `result` | `accepted`, `accepted-after-takeover` (lo terminó el orquestador u otro), `rejected` o `abandoned` |
+   | `criteriaTotal`, `criteriaFirstPass` | Criterios del plan, y cuántos comprobó el orquestador como cumplidos en la primera entrega declarada terminada |
+   | `corrections` | Turnos pedidos al ejecutor para corregir. Responder a una pregunta suya no cuenta |
+   | `userInterventions` | Mensajes del usuario necesarios para corregir o desbloquear después del lanzamiento. La orden inicial y la aceptación no cuentan |
+   | `cause` | `none`, `executor`, `plan`, `environment` o `scope-change`: la causa principal si hubo correcciones o no se aceptó |
+
+   Sin una reserva de ese trabajo, no escribe nada y sale con 3. Repetir el mismo cierre no agrega otra línea. Un cierre distinto sale con 3 y exige `--replace`, que agrega una línea: vale la última. El cierre no libera la reserva, así que el trabajo sigue bloqueado.
+
+   Al preparar otro envío, `request` avisa por stderr cuántos trabajos terminados del mismo proyecto siguen sin cierre. El aviso no bloquea ni cambia el código de salida. Solo cuenta envíos preparados con esta versión o una posterior y con un estado final registrado por `verify`: un subagente `native` sin turno legible no aparece.
+
+### Qué guarda el registro
+
+- **Al preparar:** proyecto, ID de tarea, versión de la política, modo, identificadores, `kind`, `complexity`, `risk`, instancia, modelo, opciones, ID y nivel de la ruta, si se eligió a mano y el intento. `kind` se guarda solo si figura en `rules[].when.kinds` de la configuración o es `bugfix`, `feature`, `refactor`, `docs`, `test`, `migration` o `config`. Si no, se guarda `other`.
+- **Al verificar:** la ruta pedida, el modelo efectivo, los estados, los tiempos, los IDs de hilo, tarea hija y turno, y la explicación que genera el CLI.
+- **Al cerrar:** los seis campos del resultado.
+
+No guarda el plan, títulos, conversaciones ni texto libre sobre el resultado. Tampoco `requiredCapabilities`, `uncertain` ni `manualRoute` de la ficha. El registro solo crece: ningún comando reescribe líneas. Un CLI anterior lee un registro con cierres y mantiene los bloqueos.
+
+### Entre el orquestador y el ejecutor
 
 El ejecutor informa cambios, pruebas, decisiones pendientes y tareas detectadas al cerrar cada turno. El orquestador transmite las respuestas del usuario al mismo ejecutor y revisa el nuevo resultado. Este intercambio depende de las herramientas de T3 y de la skill. El CLI por sí solo no envía mensajes.
 
@@ -157,7 +198,7 @@ Para comprobar un subagente agrega `--status task.json`, con la respuesta de `ta
 
 | Código | Significado |
 | --- | --- |
-| 0 | Ruta propuesta, solicitud preparada o modelo verificado |
+| 0 | Ruta propuesta, solicitud preparada, modelo verificado o cierre registrado |
 | 2 | Argumentos o archivos inválidos |
 | 3 | Hay que detenerse: requiere revisión, confirmación o verificación |
 
@@ -210,7 +251,7 @@ Riesgo máximo, capacidades y disponibilidad filtran todas las rutas. Una selecc
 | `src/cli.ts`, `src/run.ts` | CLI |
 | `src/policy.ts` | Política, sin entrada ni salida |
 | `src/adapters/` | Ficha de la tarea, inventario de T3, registro de envíos, y preparación (`t3-dispatch.ts`) y verificación (`t3-verify.ts`) del envío |
-| `src/schema.ts` | Contratos de configuración y ficha |
+| `src/schema.ts` | Contratos de configuración, ficha, solicitud y resultado |
 | `.claude/skills/t3-router/` | Skill que une el plan, el CLI y T3 Code. `SKILL.md` cubre la preparación del plan y las reglas permanentes; `references/` contiene las instrucciones de cada etapa posterior (`implementar.md`, `informes.md` y `hallazgos.md`), que se leen al llegar a ella; `.agents/skills` la enlaza para Codex |
 | `src/global.ts` | Registro de proyectos y resolución de configuración |
 | `scripts/install-global.ts` | Instalación de los enlaces de usuario |

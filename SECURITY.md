@@ -8,7 +8,7 @@ Usa la opción privada de GitHub «Report a vulnerability» si está habilitada.
 
 - Revisa la configuración, la skill y los anexos de cada proyecto antes de dar permisos de escritura. Empieza con `approval-required`.
 - Crea una carpeta temporal privada fuera del repositorio para los planes, el inventario y las respuestas de T3. La salida de `config show` también puede incluir información interna.
-- Protege `~/.config/t3-router` y `~/.local/state/t3-router`. El registro identifica trabajos y puede incluir IDs de hilos. Eliminarlo desactiva la detección de envíos anteriores.
+- Protege `~/.config/t3-router` y `~/.local/state/t3-router`. El registro identifica trabajos, su clasificación, su ruta y su resultado, y puede incluir IDs de hilos. Eliminarlo desactiva la detección de envíos anteriores.
 - El CLI no ejecuta el plan. Verificar la ruta no acredita que los cambios cumplan el objetivo. Revisa el diff y las pruebas.
 - Si se publica una credencial, revócala o rótala antes de limpiar el historial. Borrarla del último commit deja accesibles las revisiones anteriores.
 

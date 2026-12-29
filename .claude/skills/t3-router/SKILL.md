@@ -27,7 +27,7 @@ Antes de actuar en una etapa, lee completo su archivo, salvo que ya esté entero
 | Antes de | Lee completo |
 | --- | --- |
 | Atender la orden de implementar, lanzar o continuar un ejecutor, o tratar una respuesta perdida o un rechazo de T3 | [implementar.md](references/implementar.md) |
-| Comprobar el origen de un hilo creado, tramitar un informe o aviso, o transmitir una respuesta del usuario | [informes.md](references/informes.md) |
+| Comprobar el origen de un hilo creado, tramitar un informe o aviso, cerrar un trabajo o transmitir una respuesta del usuario | [informes.md](references/informes.md) |
 | Proponer un hallazgo, interpretar su autorización o abrir su análisis | [hallazgos.md](references/hallazgos.md). Para abrir el análisis, también los otros dos |
 
 ## Preparación
@@ -72,7 +72,7 @@ Antes de actuar en una etapa, lee completo su archivo, salvo que ya esté entero
    }
    ```
 
-   - `kind`: un tipo de `rules[].when.kinds` de la configuración si describe la tarea; si no, una palabra propia.
+   - `kind`: un tipo de `rules[].when.kinds` de la configuración si describe la tarea; si no, `bugfix`, `feature`, `refactor`, `docs`, `test`, `migration` o `config`. Usa otra palabra solo si ninguno sirve: el registro guarda `other`.
    - `complexity`: `low`, un cambio acotado y conocido; `medium`, varias partes o decisiones menores; `high`, diseño, migración o varios repos.
    - `risk`: `low`, se revierte con facilidad; `medium`, afecta un flujo en uso; `high`, datos, permisos, dinero o producción.
    - `requiredCapabilities`: solo nombres que existan en `routes[].capabilities`.

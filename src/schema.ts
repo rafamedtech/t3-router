@@ -178,3 +178,30 @@ export const dispatchRequestSchema = z.discriminatedUnion("tool", [
   nativeRequestSchema,
 ]);
 export type DispatchRequest = z.infer<typeof dispatchRequestSchema>;
+
+const count = z.int().nonnegative();
+
+/** Resultado de un trabajo, según el orquestador. Sin campos de texto libre: se copia entero al registro. */
+export const outcomeSchema = z
+  .strictObject({
+    /** `accepted-after-takeover`: lo terminó el orquestador u otro. */
+    result: z.enum(["accepted", "accepted-after-takeover", "rejected", "abandoned"]),
+    criteriaTotal: count,
+    /** Criterios que el orquestador comprobó como cumplidos en la primera entrega declarada terminada. */
+    criteriaFirstPass: count,
+    /** Turnos pedidos al ejecutor para corregir. Responder a una pregunta suya no cuenta. */
+    corrections: count,
+    /** Mensajes del usuario para corregir o desbloquear. La orden inicial y la aceptación no cuentan. */
+    userInterventions: count,
+    /** Causa principal si hubo correcciones o no se aceptó. */
+    cause: z.enum(["none", "executor", "plan", "environment", "scope-change"]),
+  })
+  .refine(({ criteriaTotal, criteriaFirstPass }) => criteriaFirstPass <= criteriaTotal, {
+    path: ["criteriaFirstPass"],
+    error: "no puede superar criteriaTotal",
+  })
+  .refine(({ cause, corrections, result }) => cause !== "none" || (corrections === 0 && result === "accepted"), {
+    path: ["cause"],
+    error: "indica una causa: hubo correcciones o el resultado no es accepted",
+  });
+export type Outcome = z.infer<typeof outcomeSchema>;
