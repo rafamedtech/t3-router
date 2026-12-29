@@ -211,7 +211,7 @@ Riesgo máximo, capacidades y disponibilidad filtran todas las rutas. Una selecc
 | `src/policy.ts` | Política, sin entrada ni salida |
 | `src/adapters/` | Ficha de la tarea, inventario de T3, registro de envíos, y preparación (`t3-dispatch.ts`) y verificación (`t3-verify.ts`) del envío |
 | `src/schema.ts` | Contratos de configuración y ficha |
-| `.claude/skills/t3-router/` | Skill que une el plan, el CLI y T3 Code; `.agents/skills` la enlaza para Codex |
+| `.claude/skills/t3-router/` | Skill que une el plan, el CLI y T3 Code. `SKILL.md` cubre la preparación del plan y las reglas permanentes; `references/` contiene las instrucciones de cada etapa posterior (`implementar.md`, `informes.md` y `hallazgos.md`), que se leen al llegar a ella; `.agents/skills` la enlaza para Codex |
 | `src/global.ts` | Registro de proyectos y resolución de configuración |
 | `scripts/install-global.ts` | Instalación de los enlaces de usuario |
 
