@@ -83,6 +83,11 @@ export const configSchema = z
     runtimeMode: runtimeModeSchema,
     /** Si falta, se conserva el modo histórico. `--mode` lo cambia para un envío. */
     executionMode: executionModeSchema.default("thread"),
+    /**
+     * Qué hacer si el inventario no trae el modelo de la primera ruta elegible de una regla. Si falta, igual que
+     * `fallback`. Sin `default` de Zod: la configuración que la omite se serializa como antes.
+     */
+    onMissingModel: z.enum(["fallback", "needs-review"]).optional(),
     defaultRoute: id,
     routes: z.array(routeSchema).min(1),
     rules: z.array(ruleSchema),

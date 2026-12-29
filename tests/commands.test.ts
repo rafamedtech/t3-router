@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { run } from "../src/run.ts";
+import { configSchema } from "../src/schema.ts";
 
 const root = join(import.meta.dirname, "..");
 const fixture = (name: string) => join(root, "fixtures", name);
@@ -243,6 +244,104 @@ describe("request", () => {
     inventory.providers[0].models = [];
     const body = await expectStop(id, { inventory: await write("gone.json", inventory) });
     expect(body.alternative.id).toBe("claude-general");
+  });
+});
+
+describe("onMissingModel", () => {
+  const strictConfig = async (value: unknown = "needs-review") =>
+    write("strict.json", { ...(await readExample()), onMissingModel: value });
+  const partialInventory = async (models: Record<string, object[]>, orchestrator: object = {}) => {
+    const inventory = JSON.parse(await readFile(inputs.inventory, "utf8"));
+    for (const provider of inventory.providers) {
+      provider.models = models[provider.providerInstanceId] ?? provider.models;
+    }
+    return write(`inventory-${randomUUID()}.json`, { ...inventory, ...orchestrator });
+  };
+  const stopped = { status: "needs-review", route: null, requestId: null, confidence: "low" };
+
+  test.each([
+    ["con alternativa", { codex: [] }, "claude-general"],
+    ["sin alternativa", { codex: [], claudeAgent: [] }, null],
+  ])("un inventario incompleto %s detiene decide y request sin reservar", async (_name, models, alternative) => {
+    const config = await strictConfig();
+    const id = (await cli("decide", ...args({ config }))).body.requestId;
+    expect(id).toMatch(/^t3r-/);
+    const inventory = await partialInventory(models);
+
+    const decision = await cli("decide", ...args({ config, inventory }));
+    expect(decision).toMatchObject({ code: 3, body: stopped });
+    expect(decision.body.alternative?.id ?? null).toBe(alternative);
+    expect(decision.body.reason).toContain("usa un modelo que no está en el inventario: demo-fast");
+
+    // Ni la confirmación anterior ni la de la alternativa automática permiten reservar.
+    const fallback = await cli("decide", ...args({ inventory: await partialInventory({ codex: [] }) }));
+    expect(fallback.body.route.id).toBe("claude-general");
+    for (const confirmation of [id, fallback.body.requestId]) {
+      const log = join(dir, randomUUID(), "registro.jsonl");
+      const request = await cli("request", ...args({ config, inventory }), "--log", log, "--confirm", confirmation);
+      expect(request).toMatchObject({ code: 3, body: stopped });
+      expect(request.body.alternative?.id ?? null).toBe(alternative);
+      expect(request.body).not.toHaveProperty("arguments");
+      expect(request.body).not.toHaveProperty("tool");
+      await expect(access(log)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
+  test("un inventario complementario que aporta el modelo permite decidir y reservar", async () => {
+    const config = await strictConfig();
+    const complement = await write("complement.json", {
+      providers: [{ providerInstanceId: "codex", canRunChildTask: true, models: [{ id: "demo-fast" }] }],
+    });
+    const combined = [...args({ config, inventory: await partialInventory({ codex: [] }) }), "--inventory", complement];
+    const { code, body } = await cli("decide", ...combined);
+    expect(code).toBe(0);
+    expect(body).toMatchObject({ status: "proposed", route: { id: "codex-rapido" }, confidence: "high" });
+    const log = join(dir, randomUUID(), "registro.jsonl");
+    expect((await cli("request", ...combined, "--log", log, "--confirm", body.requestId)).code).toBe(0);
+    expect((await readFile(log, "utf8")).trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  test("elegir la alternativa a mano sigue permitido", async () => {
+    const changes = { config: await strictConfig(), inventory: await partialInventory({ codex: [] }) };
+    const { code, body } = await cli("decide", ...args(changes), "--route", "claude-general");
+    expect(code).toBe(0);
+    expect(body).toMatchObject({ status: "proposed", route: { id: "claude-general" } });
+  });
+
+  test("solo ofrece una alternativa que el modo de ejecución puede cumplir", async () => {
+    const config = await strictConfig();
+    const orchestrator = { parentThreadId: "hilo", runtimeMode: "auto-accept-edits", inheritedOptions: [] };
+    for (const [instance, model, alternative] of [
+      ["claudeAgent", "demo-advanced", "claude-general"],
+      ["codex", "demo-standard", null],
+    ] as const) {
+      const inventory = await partialInventory(
+        { codex: [] },
+        { ...orchestrator, inheritedProviderInstanceId: instance, inheritedModel: model },
+      );
+      const { code, body } = await cli("decide", ...args({ config, inventory }), "--mode", "native");
+      expect(code).toBe(3);
+      expect(body).toMatchObject(stopped);
+      expect(body.alternative?.id ?? null).toBe(alternative);
+    }
+  });
+
+  test("la opción no cambia el requestId ni aparece en la salida", async () => {
+    const omitted = await cli("decide", ...args());
+    for (const value of ["fallback", "needs-review"]) {
+      expect(await cli("decide", ...args({ config: await strictConfig(value) }))).toEqual(omitted);
+    }
+  });
+
+  test("rechaza un valor inválido sin repetirlo", async () => {
+    const result = await cli("decide", ...args({ config: await strictConfig("valor-privado") }));
+    expect(result).toMatchObject({ code: 2, body: null });
+    expect(result.stderr).toContain("onMissingModel");
+    expect(result.stderr).not.toContain("valor-privado");
+  });
+
+  test("la configuración sin la opción se serializa igual", async () => {
+    expect(configSchema.parse(await readExample())).not.toHaveProperty("onMissingModel");
   });
 });
 

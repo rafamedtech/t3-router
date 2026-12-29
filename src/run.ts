@@ -163,11 +163,8 @@ async function propose(options: Options) {
   const execution = await resolveCheckout(readExecution(options, config));
   const inventory = await readInventory(options.inventory);
 
-  const decision = decide(
-    options.route ? { ...task, manualRoute: options.route } : task,
-    config,
-    inventory.unavailability,
-  );
+  const input = options.route ? { ...task, manualRoute: options.route } : task;
+  const decision = decide(input, config, inventory.unavailability);
   const find = (id: string | undefined) => config.routes.find((route) => route.id === id);
   const route = find(decision.route?.id);
   const problem = route ? executionProblem(execution, route, config.runtimeMode, inventory) : null;
@@ -176,6 +173,10 @@ async function propose(options: Options) {
       ? buildDispatchRequest(task, config, route, plan, attempt, execution, inventory.orchestrator.parentThreadId)
       : null;
   const alternative = find(decision.alternative?.id);
+  const alternativeFits =
+    alternative !== undefined && executionProblem(execution, alternative, config.runtimeMode, inventory) === null;
+  // Sin selección manual ni incertidumbre, solo `onMissingModel` detiene la política y ofrece otra ruta.
+  const missingModel = decision.route === null && input.manualRoute === undefined && !input.uncertain;
   const reason = `El modo ${execution.mode} no puede cumplir la ruta ${route?.id}: ${problem}.`;
   return {
     request,
@@ -184,16 +185,14 @@ async function propose(options: Options) {
       project: config.project,
       taskId: task.id,
       ...decision,
+      ...(missingModel && { alternative: alternativeFits ? decision.alternative : null }),
       ...(problem !== null && {
         status: "needs-review" as const,
         route: null,
         reason,
         confidence: "low" as const,
         confidenceReason: reason,
-        alternative:
-          alternative && executionProblem(execution, alternative, config.runtimeMode, inventory) === null
-            ? decision.alternative
-            : null,
+        alternative: alternativeFits ? decision.alternative : null,
       }),
       execution: { ...execution, checkoutNote: checkoutNotes[execution.checkout.type] },
       runtimeMode: config.runtimeMode,

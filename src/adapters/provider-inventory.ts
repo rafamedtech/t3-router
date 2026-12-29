@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { readJson } from "../files.ts";
-import type { Unavailability } from "../policy.ts";
+import type { Incompatibility, Unavailability } from "../policy.ts";
 import { runtimeModeSchema } from "../schema.ts";
 
 const optionValue = z.union([z.string(), z.boolean()]);
@@ -46,14 +46,17 @@ export async function readInventory(paths: readonly string[]): Promise<Inventory
   const providers = files.flatMap((file) => file.providers);
   const { providers: _, ...orchestrator } = files.find((file) => file.parentThreadId) ?? { providers: [] };
 
+  const problem = (cause: Incompatibility["cause"], message: string): Incompatibility => ({ cause, message });
   const unavailability: Unavailability = ({ instance, model }) => {
     const entries = providers.filter((provider) => provider.providerInstanceId === instance);
-    if (entries.length === 0) return `usa una instancia que no está en el inventario: ${instance}`;
+    if (entries.length === 0) return problem("instance", `usa una instancia que no está en el inventario: ${instance}`);
     const blocked = entries.find((entry) => !entry.canRunChildTask);
-    if (blocked) return `usa una instancia no disponible: ${[instance, ...blocked.constraints].join(". ")}`;
+    if (blocked) {
+      return problem("instance", `usa una instancia no disponible: ${[instance, ...blocked.constraints].join(". ")}`);
+    }
     return entries.some((entry) => entry.models.some(({ id }) => id === model))
       ? null
-      : `usa un modelo que no está en el inventario: ${model}`;
+      : problem("missing-model", `usa un modelo que no está en el inventario: ${model}`);
   };
   return { unavailability, orchestrator, providers };
 }
