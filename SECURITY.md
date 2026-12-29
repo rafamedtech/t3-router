@@ -18,6 +18,13 @@ Antes de enviar cambios, revisa el diff preparado y ejecuta Gitleaks con salida 
 
 ```sh
 git diff --cached --check
-gitleaks git --pre-commit --staged --redact=100 .
-gitleaks git --log-opts="--all --full-history -m" --redact=100 .
+gitleaks git --pre-commit --staged --redact=100 --no-color --ignore-gitleaks-allow .
 ```
+
+La revisión de lo preparado no detecta secretos en archivos con el atributo `-diff`. La revisión del historial sí los cubre: ejecútala después del commit y antes de enviarlo.
+
+```sh
+bash .github/scripts/scan-secrets.sh "$(command -v gitleaks)" .
+```
+
+El script rechaza un `.gitleaksignore` en la raíz, no aplica `.gitleaks.toml` ni los comentarios `gitleaks:allow`, y falla si Git o Gitleaks no completan la revisión. Para comprobarlo con repos temporales, ejecuta `bash .github/scripts/test-scan-secrets.sh "$(command -v gitleaks)"`.
