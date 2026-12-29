@@ -16,3 +16,32 @@ En modo `delegate`, `verify` comprueba el hilo padre y el informe llega por `tas
 - Aplica primero el cierre que indique el anexo del proyecto, si existe. Comunica al usuario el resultado, los pendientes y las tareas nuevas con su evidencia. Agrupa las preguntas por tarea y usa el `link` de T3. No des por aprobada una propuesta del ejecutor ni crees tareas nuevas sin autorización. Sin pendientes ni instrucciones adicionales, termina sin enviar un acuse que reactive al ejecutor.
 - Separa las decisiones del trabajo en curso de las propuestas de hallazgos, incluso si llegan juntas. Las aprobaciones de hallazgos solo autorizan analizar la referencia aprobada. Para un subagente, sigue «Lanzar un subagente» de [implementar.md](implementar.md) y conserva la asociación original al continuar. Solo para decisiones del trabajo en curso en hilo independiente, identifica la pregunta y el ejecutor por la asociación guardada y comprueba el hilo con `t3_thread_read`. Aplica la comprobación de origen anterior. Si la respuesta es ambigua, aclárala. Envía la decisión, incluso si es negativa o parcial, con `t3_thread_send` en modo `auto` al mismo `threadId` ejecutor. Indica qué continuar, qué omitir y qué sigue pendiente. No repitas `request` ni abras otro hilo. Si el envío falla, informa el bloqueo sin asumir que continuó.
 - En un hilo independiente, espera el `runId` devuelto por cada envío con `t3_thread_wait`, lee el resultado con `t3_thread_read` y repite la revisión hasta cerrar los pendientes. La verificación del turno inicial no acredita los turnos posteriores.
+
+## Cerrar el trabajo
+
+Al aceptar, rechazar o abandonar una entrega, y antes de informar el cierre al usuario, registra su resultado. Vale para todos los modos. No cierres mientras queden correcciones o decisiones pendientes.
+
+1. Escribe `resultado.json` solo con estos campos, a partir de lo que comprobaste y no de lo que declara el ejecutor:
+
+   ```json
+   {
+     "result": "accepted",
+     "criteriaTotal": 5,
+     "criteriaFirstPass": 4,
+     "corrections": 1,
+     "userInterventions": 0,
+     "cause": "executor"
+   }
+   ```
+
+   - `result`: `accepted`; `accepted-after-takeover`, si lo terminaste tú u otro; `rejected`; o `abandoned`.
+   - `criteriaTotal` y `criteriaFirstPass`: criterios del plan, y cuántos comprobaste como cumplidos en la primera entrega declarada terminada.
+   - `corrections`: turnos que pediste al ejecutor para corregir. Responder a una pregunta suya no cuenta.
+   - `userInterventions`: mensajes del usuario necesarios para corregir o desbloquear después del lanzamiento. La orden inicial y la aceptación no cuentan.
+   - `cause`: causa principal si hubo correcciones o no se aceptó: `executor`, `plan`, `environment` o `scope-change`. Si no, `none`.
+2. Ejecuta `outcome --work <workId> --result resultado.json --log ~/.local/state/t3-router/registro.jsonl`. El `workId` está en `request.json` o en la salida de `verify`. Si `request.json` no lo trae, es su `clientRequestId`.
+3. Con código 3 no se escribió nada: falta la reserva o ya hay un cierre distinto. Usa `--replace` solo para corregir ese cierre con evidencia nueva. Si el registro falla, informa el resultado igual y di que falta el cierre.
+
+El cierre no libera la reserva ni autoriza otro envío.
+
+**Avisos pendientes.** `outcomePending: true` en `verify`, o el aviso de `request`, indican trabajos terminados sin cierre. Regístralos solo si puedes comprobar el resultado en este hilo o leyendo el del ejecutor. Sin evidencia, no lo supongas: déjalo pendiente y díselo al usuario.
