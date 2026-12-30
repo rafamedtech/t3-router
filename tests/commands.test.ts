@@ -345,6 +345,138 @@ describe("onMissingModel", () => {
   });
 });
 
+describe("--quota", () => {
+  /** Tres rutas del mismo nivel y una regla que las compara. */
+  async function setup(rule: object = { quotaTieBreak: true }) {
+    const example = await readExample();
+    const economy = example.routes[1];
+    const routes = [
+      example.routes[0], economy,
+      { ...economy, id: "segunda", model: "demo-standard" },
+      { ...economy, id: "tercera", instance: "claudeAgent", model: "demo-small", options: undefined },
+    ];
+    const rules = [example.rules[0], { ...example.rules[1], ...rule }];
+    return args({ config: await write(`quota-config-${randomUUID()}.json`, { ...example, routes, rules }) });
+  }
+  const minutes = (value: number) => new Date(Date.now() + value * 60_000).toISOString();
+  /** Lectura con un grupo por ruta. */
+  const reading = async (margins: Record<string, number>, extra: object = {}) =>
+    ["--quota", await write(`quota-${randomUUID()}.json`, {
+      schemaVersion: 1,
+      groups: Object.entries(margins).map(([id, remainingPercent]) => ({
+        id, measuredAt: minutes(-1), complete: true, exhausted: false,
+        windows: [{ id: "corta", remainingPercent, resetsAt: minutes(60) }], ...extra,
+      })),
+      routes: Object.keys(margins).map((route) => ({ route, groups: [route] })),
+    })];
+  const newLog = () => join(dir, randomUUID(), "registro.jsonl");
+  const first = { "codex-rapido": 10, segunda: 30, tercera: 80 };
+  const stopped = { status: "needs-review", route: null, confidence: "low" };
+
+  async function expectStop(base: string[], quota: string[], id: string) {
+    const log = newLog();
+    const { code, body } = await cli("request", ...base, ...quota, "--log", log, "--confirm", id);
+    expect(code).toBe(3);
+    expect(body).toMatchObject(stopped);
+    expect(body).not.toHaveProperty("arguments");
+    await expect(access(log)).rejects.toMatchObject({ code: "ENOENT" });
+    return body;
+  }
+
+  test("decide propone la ruta con más margen y request la reserva con otra lectura", async () => {
+    const base = await setup();
+    const proposal = await cli("decide", ...base, ...(await reading(first)));
+    expect(proposal).toMatchObject({ code: 0, body: { route: { id: "tercera" }, alternative: { id: "segunda" } } });
+    // El identificador es el de la misma ruta elegida a mano: la cuota no forma parte de él.
+    const manual = await cli("decide", ...base, "--route", "tercera");
+    expect(proposal.body.requestId).toBe(manual.body.requestId);
+
+    const log = newLog();
+    const again = await reading({ "codex-rapido": 9, segunda: 25, tercera: 60 });
+    const request = await cli("request", ...base, ...again, "--log", log, "--confirm", proposal.body.requestId);
+    expect(request).toMatchObject({ code: 0, body: { arguments: { clientRequestId: proposal.body.requestId } } });
+    const entry = await readFile(log, "utf8");
+    expect(entry.trimEnd().split("\n")).toHaveLength(1);
+    for (const text of [entry, JSON.stringify(request.body)]) expect(text).not.toMatch(/quota|cuota|remaining/i);
+  });
+
+  test("si otra ruta pasa a ganar entre decide y request, se detiene sin reservar", async () => {
+    const base = await setup();
+    const { body: { requestId } } = await cli("decide", ...base, ...(await reading(first)));
+    const body = await expectStop(base, await reading({ ...first, tercera: 20 }), requestId);
+    expect(body.alternative.id).toBe("segunda");
+    expect(body.requestId).not.toBe(requestId);
+    expect(body.reason).toContain("Desempate por cuota restante");
+    // Una lectura vencida recupera el orden del catálogo: también es otra ruta.
+    await expectStop(base, await reading(first, { measuredAt: minutes(-16) }), requestId);
+    await expectStop(base, [], requestId);
+  });
+
+  test("si la ruta confirmada se agota entre decide y request, se detiene sin reservar", async () => {
+    const cases: [string[], string[], Record<string, number>][] = [
+      [await setup(), [], { "codex-rapido": 0, segunda: 0, tercera: 0 }],
+      [await setup(), ["--route", "segunda"], { "codex-rapido": 50, segunda: 0, tercera: 80 }],
+      [await setup({}), [], { "codex-rapido": 0, segunda: 30, tercera: 80 }],
+    ];
+    for (const [base, route, exhausted] of cases) {
+      const proposal = await cli("decide", ...base, ...route, ...(await reading(first)));
+      expect(proposal.code).toBe(0);
+      const body = await expectStop([...base, ...route], await reading(exhausted), proposal.body.requestId);
+      expect(body.reason).toContain("cuota agotada");
+      expect(body.requestId).toBeNull();
+    }
+  });
+
+  test("una ruta agotada solo ofrece una alternativa que el modo de ejecución puede cumplir", async () => {
+    const inventory = JSON.parse(await readFile(inputs.inventory, "utf8"));
+    inputs.inventory = await write("quota-native.json", {
+      ...inventory, parentThreadId: "hilo", runtimeMode: "auto-accept-edits",
+      inheritedProviderInstanceId: "codex", inheritedModel: "demo-fast",
+      inheritedOptions: [{ id: "reasoningEffort", value: "medium" }],
+    });
+    const base = await setup();
+    const quota = await reading({ segunda: 0, "codex-rapido": 50, tercera: 80 });
+    const fits = await cli("decide", ...base, ...quota, "--mode", "native", "--route", "segunda");
+    expect(fits).toMatchObject({ code: 3, body: { ...stopped, alternative: { id: "codex-rapido" } } });
+    const other = await cli("decide", ...base, ...(await reading({ "codex-rapido": 0 })), "--mode", "native", "--route", "codex-rapido");
+    expect(other).toMatchObject({ code: 3, body: { ...stopped, alternative: null } });
+    // La ganadora no cabe en el modo: se detiene, sin pasar a la que sí cabe.
+    const winner = await cli("decide", ...base, ...(await reading(first)), "--mode", "native");
+    expect(winner).toMatchObject({ code: 3, body: stopped });
+    expect(winner.body.reason).toContain("El modo native no puede cumplir la ruta tercera");
+  });
+
+  test("un modelo ausente no compite", async () => {
+    const inventory = JSON.parse(await readFile(inputs.inventory, "utf8"));
+    inventory.providers[1].models = [{ id: "demo-advanced" }];
+    inputs.inventory = await write("quota-partial.json", inventory);
+    const { body } = await cli("decide", ...(await setup()), ...(await reading(first)));
+    expect(body.route.id).toBe("segunda");
+  });
+
+  test("un archivo inválido o ausente da código 2 sin citarlo ni reservar", async () => {
+    const base = await setup();
+    const { body: { requestId } } = await cli("decide", ...base);
+    const invalid = await write("quota-invalid.json", { schemaVersion: 1, "dato-privado": "dato-privado" });
+    const repeated = (remainingPercent: number) => ({ id: "dato-privado", remainingPercent, resetsAt: minutes(60) });
+    const [, ambiguous = ""] = await reading(first, { windows: [repeated(80), repeated(0)] });
+    for (const path of [invalid, ambiguous, join(dir, "no-existe.json"), ""]) {
+      const log = newLog();
+      const result = await cli("request", ...base, "--quota", path, "--log", log, "--confirm", requestId);
+      expect(result).toMatchObject({ code: 2, body: null });
+      expect(result.stderr).not.toContain("dato-privado");
+      await expect(access(log)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
+  test("quotaTieBreak solo se admite en reglas de nivel", async () => {
+    const base = await setup({ tier: undefined, route: "segunda", quotaTieBreak: true });
+    const result = await cli("decide", ...base);
+    expect(result).toMatchObject({ code: 2, body: null });
+    expect(result.stderr).toContain("quotaTieBreak");
+  });
+});
+
 describe("verify", () => {
   const request = {
     project: "demo",

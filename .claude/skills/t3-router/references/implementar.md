@@ -8,6 +8,7 @@ La orden del usuario sobre el plan mostrado confirma la ruta, el modo, el checko
 
 1. **«Implementa este plan»:** usa el `requestId` de la propuesta mostrada. **«Implementa con X»:** busca la ruta con ese modelo en la configuración, ejecuta `decide` con `--route <id>` y usa el `requestId` nuevo. Si X no corresponde a una sola ruta, pregunta y no edites la configuración sin permiso. Si el usuario pide agregar la ruta y conoces el nombre con que T3 informa ese modelo, ponlo en `executedModels`.
 2. Actualiza `inventario.json` y ejecuta `request` con los mismos argumentos, `--confirm <requestId>` y `--log ~/.local/state/t3-router/registro.jsonl`. Guarda la salida en `request.json`. Con código 3, no abras nada: muestra el motivo y la alternativa, y espera.
+   - Si la propuesta usó `--quota`, sigue antes «Lectura de cuotas».
    - `request` reserva el envío en el registro. Ejecútalo una sola vez y justo antes de lanzar.
    - Si la salida trae `previousDispatches`, ese trabajo ya se envió o se preparó, quizá en otro modo: muestra cada envío anterior (`threadId`, `mode`, `status`, `loggedAt`) y espera. Si solo hay `prepared`, con o sin `closed`, sigue «Respuesta perdida». Solo si el usuario pide otra ejecución a propósito, repite `decide` y `request` con `--attempt 2` y usa el `requestId` nuevo.
    - Si avisa por stderr de trabajos terminados sin cierre, no detengas el lanzamiento: tramítalos después con «Cerrar el trabajo» de [informes.md](informes.md).
@@ -23,6 +24,17 @@ La orden del usuario sobre el plan mostrado confirma la ruta, el modo, el checko
    - `unverified`: di que no se pudo comprobar. Si el turno sigue en curso, repite al terminar.
    - `mismatch`: di qué difiere y espera. No abras otro hilo.
 6. Al aceptar, rechazar o abandonar la entrega, sigue «Cerrar el trabajo» de [informes.md](informes.md) antes de informar el cierre al usuario.
+
+## Lectura de cuotas
+
+Solo se aplica si `decide` usó `--quota`. Son siempre dos lecturas independientes: una para `decide` y otra, tomada después de la orden y justo antes, para `request`. También necesita una lectura nueva cada `decide` que repitas.
+
+1. Obtén la lectura como indicó el usuario o el anexo del proyecto y guárdala en otro archivo de la carpeta temporal. No reutilices la anterior, no cambies `measuredAt` ni otros valores, y no la copies al plan, a la ficha, a informes ni a logs.
+2. Ejecuta `request` con los mismos argumentos y `--quota <lectura nueva>`.
+3. Con código 3, no hay reserva. Si otra ruta tiene más margen, muestra la propuesta nueva y espera la orden: ejecuta entonces `decide` con otra lectura para obtener el `requestId` que se confirma. Si la ruta elegida está agotada, muestra el motivo y la alternativa, y espera. No quites `--quota` ni cambies de ruta para evitar el aviso.
+4. Si no puedes obtener la segunda lectura, no ejecutes `request`: informa y espera.
+
+Un porcentaje distinto con la misma ruta conserva el `requestId` y no exige otra confirmación.
 
 ## Lanzar un subagente
 

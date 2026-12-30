@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
 import { dispatchProfile, reconcile, recordOutcome, reserveDispatch, type PendingOutcome } from "./adapters/dispatch-log.ts";
 import { readInventory } from "./adapters/provider-inventory.ts";
+import { readQuota } from "./adapters/quota.ts";
 import { buildDispatchRequest, executionProblem, type Execution } from "./adapters/t3-dispatch.ts";
 import {
   fromNative,
@@ -28,9 +29,9 @@ recibe la orden llama a las herramientas de T3 con lo que el CLI prepara y compr
 
 Uso:
   t3-router init <directorio> | projects | config show | extensions | doctor
-  t3-router decide  --task <ficha.json> --plan <plan.md> --inventory <inv.json>
+  t3-router decide  --task <ficha.json> --plan <plan.md> --inventory <inv.json> [--quota <cuotas.json>]
   t3-router request --task <ficha.json> --plan <plan.md> --inventory <inv.json> --confirm <requestId>
-                    --log <registro.jsonl>
+                    --log <registro.jsonl> [--quota <cuotas.json>]
   t3-router verify  --request <request.json> --launch <launch.json> [--status <task.json>]
                     [--thread <thread.json>] [--log <registro.jsonl>]
   t3-router verify  --request <request.json> --thread <thread.json> [--log <registro.jsonl>]
@@ -55,6 +56,8 @@ Comandos:
 Opciones:
   --config <ruta>     Archivo completo. Sin esta opción se resuelve la configuración local o registrada.
   --inventory <ruta>  Respuesta de orchestrator_capabilities. Se puede repetir.
+  --quota <ruta>      Lectura de cuotas, solo en decide y request. Desempata las reglas con quotaTieBreak y
+                      detiene la propuesta si la ruta elegida está agotada. Usa una lectura nueva en cada uno.
   --route <id>        Ruta elegida a mano, en lugar de la que propone la política.
   --mode <modo>       thread (hilo independiente), delegate (subagente con delegate_task) o native (subagente
                       del proveedor). Por defecto, executionMode de la configuración o thread.
@@ -93,6 +96,7 @@ function parse(argv: string[]) {
         task: { type: "string" },
         plan: { type: "string" },
         inventory: { type: "string", multiple: true, default: [] },
+        quota: { type: "string" },
         config: { type: "string" },
         route: { type: "string" },
         mode: { type: "string" },
@@ -175,9 +179,10 @@ async function propose(options: Options) {
   if (plan.trim() === "") throw new InputError(`El plan está vacío (${planPath}).`);
   const execution = await resolveCheckout(readExecution(options, config));
   const inventory = await readInventory(options.inventory);
+  const quota = options.quota === undefined ? undefined : await readQuota(options.quota);
 
   const input = options.route ? { ...task, manualRoute: options.route } : task;
-  const decision = decide(input, config, inventory.unavailability);
+  const decision = decide(input, config, inventory.unavailability, quota);
   const find = (id: string | undefined) => config.routes.find((route) => route.id === id);
   const route = find(decision.route?.id);
   const problem = route ? executionProblem(execution, route, config.runtimeMode, inventory) : null;
@@ -190,8 +195,11 @@ async function propose(options: Options) {
   const alternative = find(decision.alternative?.id);
   const alternativeFits =
     alternative !== undefined && executionProblem(execution, alternative, config.runtimeMode, inventory) === null;
-  // Sin selección manual ni incertidumbre, solo `onMissingModel` detiene la política y ofrece otra ruta.
-  const missingModel = decision.route === null && input.manualRoute === undefined && !input.uncertain;
+  const manual = find(input.manualRoute);
+  const manualExhausted = manual !== undefined && quota?.(manual) === 0;
+  // Sin selección manual ni incertidumbre, solo `onMissingModel` o la cuota detienen la política y ofrecen otra ruta.
+  const stopped =
+    decision.route === null && (manualExhausted || (input.manualRoute === undefined && !input.uncertain));
   const reason = `El modo ${execution.mode} no puede cumplir la ruta ${route?.id}: ${problem}.`;
   return {
     request,
@@ -201,7 +209,7 @@ async function propose(options: Options) {
       project: config.project,
       taskId: task.id,
       ...decision,
-      ...(missingModel && { alternative: alternativeFits ? decision.alternative : null }),
+      ...(stopped && { alternative: alternativeFits ? decision.alternative : null }),
       ...(problem !== null && {
         status: "needs-review" as const,
         route: null,
@@ -359,6 +367,8 @@ export async function run(argv: string[], output: Output): Promise<number> {
       output.stdout(HELP);
       return 0;
     }
+    const quotaAllowed = !options["dry-run"] && positionals.length === 1 && ["decide", "request"].includes(positionals[0] ?? "");
+    if (options.quota !== undefined && !quotaAllowed) throw new InputError("--quota solo se admite en decide y request.");
     if (["init", "config", "doctor", "projects", "extensions"].includes(argv[0] ?? "")) {
       output.stdout(JSON.stringify(await management(argv), null, 2) + "\n");
       return 0;
