@@ -96,3 +96,27 @@ test.each([
     code: 2, stdout: "",
   });
 });
+
+test("--quota se rechaza fuera de decide y request, sin leer el archivo", async () => {
+  const missing = join(dir, "cuotas-ausentes.json");
+  for (const command of [
+    ["--dry-run", "--config", exampleConfig, "--fixture", fixture("demo-bugfix")],
+    ["verify"], ["outcome"], ["projects"], ["init", dir],
+  ]) {
+    const result = await cli(...command, "--quota", missing);
+    expect(result).toMatchObject({ code: 2, stdout: "" });
+    expect(result.stderr).toBe("--quota solo se admite en decide y request.\n");
+  }
+});
+
+test("el dry-run con quotaTieBreak conserva el orden del catálogo", async () => {
+  const config = JSON.parse(await readFile(exampleConfig, "utf8"));
+  const [advanced, economy] = config.routes;
+  const routes = [advanced, economy, { ...economy, id: "otra" }];
+  const rules = config.rules.map((rule: object) => ({ ...rule, quotaTieBreak: true }));
+  const dryRun = async (value: object) =>
+    cli("--dry-run", "--config", await json("tie-break.json", value), "--fixture", fixture("demo-bugfix"));
+  const plain = await dryRun({ ...config, routes });
+  expect(plain.code).toBe(0);
+  expect(await dryRun({ ...config, routes, rules })).toEqual(plain);
+});

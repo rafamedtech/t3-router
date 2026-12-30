@@ -57,6 +57,15 @@ test("SKILL.md exige leer el archivo de etapa y detenerse si no se puede", () =>
   expect(text).toContain("Si no puedes leerlo, detente e informa");
 });
 
+test("la skill exige dos lecturas de cuota independientes y no consulta proveedores", () => {
+  const plan = section("Al preparar o revisar un plan");
+  expect(plan).toContain("No consultes proveedores por tu cuenta");
+  expect(plan).toContain("`request` necesita otra lectura nueva");
+  const stage = readFileSync(join(root, "references/implementar.md"), "utf8");
+  expect(stage).toContain("Son siempre dos lecturas independientes");
+  expect(stage).toContain("No quites `--quota` ni cambies de ruta para evitar el aviso.");
+});
+
 test("SKILL.md no supera 11.000 bytes", () => {
   expect(readFileSync(main).byteLength).toBeLessThanOrEqual(11_000);
 });

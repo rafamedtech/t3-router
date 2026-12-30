@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { decide, type PolicyConfig, type Unavailability } from "../src/policy.ts";
+import { decide, type PolicyConfig, type QuotaMargin, type Unavailability } from "../src/policy.ts";
 import type { Route, Task } from "../src/schema.ts";
 
 const route = (id: string, extra: Partial<Route> = {}): Route => ({
@@ -195,5 +195,102 @@ describe("onMissingModel", () => {
       status: "needs-review", route: null, reason: "La selección manual uno no tiene su modelo.", alternative: { id: "dos" },
     });
     expect(decide(task({ risk: "high", uncertain: true }), strict, missing("uno")).reason).toContain("Clasificación incierta");
+  });
+});
+
+describe("quotaTieBreak", () => {
+  const high = task({ risk: "high" });
+  const config: PolicyConfig = {
+    ...tiers,
+    routes: [...tiers.routes, route("tres", { tier: "advanced" })],
+    rules: [{ id: "riesgo", when: { risk: ["high"] }, tier: "advanced", quotaTieBreak: true, reason: "Riesgo alto." }],
+  };
+  const { quotaTieBreak: _, ...plainRule } = config.rules[0] as PolicyConfig["rules"][number];
+  const inactive: PolicyConfig = { ...config, rules: [plainRule] };
+  const margins = (values: Record<string, number>): QuotaMargin => ({ id }) => values[id] ?? null;
+  const choose = (values: Record<string, number>, input = high, using = config, unavailability?: Unavailability) =>
+    decide(input, using, unavailability, margins(values));
+
+  test("gana el mayor margen de la regla, incluso el tercero, y explica el orden", () => {
+    const decision = choose({ uno: 10, dos: 30, tres: 80, base: 100 });
+    expect(decision).toMatchObject({
+      status: "proposed", route: { id: "tres" }, alternative: { id: "dos" }, confidence: "high",
+    });
+    expect(decision.reason).toBe("Riesgo alto. Desempate por cuota restante (riesgo): tres 80 %, dos 30 %, uno 10 %.");
+  });
+
+  test("un empate conserva el orden del catálogo", () => {
+    expect(choose({ uno: 40, dos: 40, tres: 40 })).toMatchObject({ route: { id: "uno" }, alternative: { id: "dos" } });
+    expect(choose({ uno: 10, dos: 40, tres: 40 })).toMatchObject({ route: { id: "dos" }, alternative: { id: "tres" } });
+  });
+
+  test("si falta la lectura de una candidata compatible se conserva el orden", () => {
+    const decision = choose({ uno: 10, dos: 90 });
+    expect(decision).toMatchObject({ status: "proposed", route: { id: "uno" }, alternative: { id: "dos" } });
+    expect(decision.reason).toContain("no hay una lectura fiable de tres");
+  });
+
+  test("una candidata incompatible no compite ni impide comparar las demás", () => {
+    const missing: Unavailability = ({ id }) => (id === "tres" ? { cause: "missing-model", message: "no está" } : null);
+    expect(choose({ uno: 10, dos: 30, tres: 99 }, high, config, missing).route?.id).toBe("dos");
+    expect(choose({ uno: 10, dos: 30 }, high, config, missing).route?.id).toBe("dos");
+    const limited = config.routes.map((entry) => (entry.id === "tres" ? { ...entry, capabilities: [] } : entry));
+    expect(choose({ uno: 10, dos: 30, tres: 99 }, high, { ...config, routes: limited }).route?.id).toBe("dos");
+  });
+
+  test("sin la opción o sin lectura el resultado es el mismo que antes", () => {
+    const before = decide(high, inactive);
+    expect(before).toMatchObject({ route: { id: "uno" }, alternative: { id: "dos" }, reason: "Riesgo alto." });
+    expect(decide(high, config)).toEqual(before);
+    expect(choose({ uno: 10, dos: 30, tres: 80 }, high, inactive)).toEqual(before);
+    const off = { ...config, rules: [{ ...plainRule, quotaTieBreak: false }] };
+    expect(choose({ uno: 10, dos: 30, tres: 80 }, high, off)).toEqual(before);
+  });
+
+  test("no cambia la prioridad entre reglas, la ruta fija ni la ruta por defecto", () => {
+    const values = { base: 1, uno: 10, dos: 30, tres: 80 };
+    const fixed = { id: "fija", when: { risk: ["high" as const] }, route: "uno", reason: "Fija." };
+    expect(choose(values, high, { ...config, rules: [fixed, ...config.rules] })).toMatchObject({
+      route: { id: "uno" }, reason: "Fija.",
+    });
+    // La primera regla gana aunque la segunda, con el mismo ID, tenga más margen.
+    const tier = (name: "economy" | "standard") => ({ ...plainRule, tier: name, quotaTieBreak: true });
+    const routes = [route("base"), route("a", { tier: "economy" }), route("b", { tier: "standard" })];
+    const two = { ...config, routes, rules: [tier("economy"), tier("standard")] };
+    expect(choose({ a: 5, b: 95 }, high, two)).toMatchObject({ route: { id: "a" }, alternative: { id: "b" } });
+    expect(choose(values, task())).toMatchObject({ route: { id: "base" }, confidence: "medium" });
+  });
+
+  test("conserva la selección manual, la incertidumbre y el modelo ausente", () => {
+    const values = { uno: 10, dos: 30, tres: 80, base: 50 };
+    const strict: PolicyConfig = { ...config, onMissingModel: "needs-review" };
+    const missing: Unavailability = ({ id }) => (id === "uno" ? { cause: "missing-model", message: "no está" } : null);
+    for (const [input, using, unavailability] of [
+      [task({ risk: "high", manualRoute: "uno" }), config, undefined],
+      [task({ risk: "high", manualRoute: "ausente" }), config, undefined],
+      [task({ risk: "high", uncertain: true }), config, undefined],
+      [high, strict, missing],
+    ] as const) {
+      expect(choose(values, input, using, unavailability)).toEqual(decide(input, using, unavailability));
+    }
+    expect(choose(values, high, config, missing)).toMatchObject({ route: { id: "tres" }, confidence: "medium" });
+  });
+
+  test("una ruta elegida y agotada exige revisión y solo ofrece otra con cuota", () => {
+    const stopped = { status: "needs-review", route: null, confidence: "low" };
+    const all = choose({ uno: 0, dos: 0, tres: 0 });
+    expect(all).toMatchObject({ ...stopped, alternative: { id: "base" } });
+    expect(all.reason).toContain("La ruta uno (riesgo) tiene la cuota agotada.");
+    // Sin lectura de todas no hay desempate: la primera sigue elegida y no se sustituye.
+    expect(choose({ uno: 0, dos: 90 })).toMatchObject({ ...stopped, alternative: { id: "dos" } });
+    expect(choose({ uno: 0, dos: 0, tres: 90 }, high, inactive)).toMatchObject({ ...stopped, alternative: { id: "tres" } });
+    expect(choose({ base: 0 }, task())).toMatchObject({ ...stopped, alternative: null });
+    const manual = choose({ dos: 0, uno: 0 }, task({ risk: "high", manualRoute: "dos" }));
+    expect(manual).toMatchObject({ ...stopped, alternative: { id: "tres" } });
+    expect(manual.reason).toBe("La selección manual dos tiene la cuota agotada.");
+  });
+
+  test("una propuesta no ofrece como alternativa una ruta agotada", () => {
+    expect(choose({ uno: 50, dos: 0, tres: 0 })).toMatchObject({ route: { id: "uno" }, alternative: { id: "base" } });
   });
 });

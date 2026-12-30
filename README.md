@@ -213,6 +213,7 @@ Para comprobar un subagente agrega `--status task.json`, con la respuesta de `ta
 - Gana la primera regla compatible. Dentro de un nivel se respeta el orden de `routes`.
 - `defaultRoute`: ruta cuando ninguna regla aplica.
 - `onMissingModel`: `fallback` o `needs-review`. Si falta, `fallback`. Consulta [Modelo ausente](#modelo-ausente).
+- `rules[].quotaTieBreak`: `true` compara la cuota de las rutas de una regla con `tier`. Si falta, no se compara. Consulta [Desempate por cuota](#desempate-por-cuota).
 
 Los nombres de modelo son ilustrativos. Confirma los identificadores y opciones en el inventario de tu proveedor antes de configurar las rutas.
 
@@ -232,6 +233,57 @@ Por defecto, si el modelo de una regla no aparece en el inventario, se descarta 
 
 Antes de volver a una versión anterior del CLI, retira `onMissingModel` de todas las configuraciones, también de perfiles y registros: esas versiones rechazan el campo.
 
+### Desempate por cuota
+
+Opcional y desactivado por defecto. Una regla con `tier` puede proponer, entre sus rutas compatibles, la que tiene más cuota disponible:
+
+```json
+{
+  "id": "cambio-simple",
+  "when": { "complexity": ["low"], "risk": ["low"] },
+  "tier": "economy",
+  "quotaTieBreak": true,
+  "reason": "Cambio acotado de baja complejidad."
+}
+```
+
+El CLI no consulta proveedores. Tú le das una lectura con `--quota <cuotas.json>`, solo en `decide` y `request`. Los demás comandos y `--dry-run` rechazan esa opción sin leer el archivo.
+
+```json
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "suscripcion-a",
+      "measuredAt": "2026-01-10T12:00:00Z",
+      "complete": true,
+      "exhausted": false,
+      "windows": [
+        { "id": "cinco-horas", "remainingPercent": 72, "resetsAt": "2026-01-10T15:00:00Z" },
+        { "id": "semanal", "remainingPercent": 40, "resetsAt": "2026-01-14T00:00:00Z" }
+      ]
+    }
+  ],
+  "routes": [{ "route": "codex-rapido", "groups": ["suscripcion-a"] }]
+}
+```
+
+- `groups`: un grupo por saldo. `measuredAt` es la hora de la medición, no la de la exportación. `complete` es `false` si falta una ventana o si puede aplicarse otro límite sin identificar. `exhausted` es `true` si el proveedor declara alcanzado el límite. Los IDs de grupo, y los de ventana dentro de cada grupo, no se repiten: un duplicado invalida el archivo.
+- `routes`: qué grupos consume cada ruta. La asociación es explícita: nunca se deduce de la instancia ni del modelo. Las rutas que comparten un saldo citan el mismo grupo y obtienen el mismo margen.
+
+**Cómo se decide:**
+
+- El margen de una ruta es el menor `remainingPercent` de todas las ventanas de todos sus grupos. No se estima a partir de tokens.
+- Se comparan todas las rutas compatibles de la regla que ya ganó por prioridad. Un empate conserva el orden de `routes`. `reason` muestra los márgenes comparados.
+- Si falta una lectura fiable de alguna de ellas, no hay desempate, se conserva el orden y `reason` lo indica. No es fiable una medición futura o de más de 15 minutos, un grupo con `complete: false`, sin ventanas o con una ventana ya reiniciada, ni una ruta sin asociación.
+- No cambia la prioridad entre reglas, las reglas con `route`, la ruta por defecto, la selección manual, las fichas inciertas ni `onMissingModel`. Si la ganadora no cabe en el modo de ejecución, el resultado es `needs-review`: no se pasa a otra.
+
+**Cuota agotada:** con `--quota`, si la ruta elegida está agotada, el resultado es `needs-review` con código 3, también en una selección manual, una ruta fija o la ruta por defecto, y aunque la regla no tenga `quotaTieBreak`. Hay agotamiento con una medición reciente y una ventana vigente en 0, o con `exhausted: true` sin ventanas reiniciadas. `alternative` nunca muestra una ruta agotada y no se aplica sola.
+
+**Confirmación:** usa `--quota` en `decide` y en `request`, cada vez con una lectura nueva. Si entre ambas cambia la ruta o se agota, `request` termina con código 3 sin reservar. Si solo cambia el porcentaje, el `requestId` es el mismo y la confirmación sirve. Sin `--quota`, `request` no puede detectar el agotamiento. La lectura no se guarda en la solicitud ni en el registro.
+
+Un archivo mal formado termina con código 2, sin mostrar sus valores. Para desactivar el desempate, quita `quotaTieBreak` o ponlo en `false`. Antes de volver a una versión anterior del CLI, retíralo de todas las configuraciones: esas versiones rechazan el campo.
+
 ### Ficha de tarea
 
 Solo admite `id`, `kind`, `complexity`, `risk`, `requiredCapabilities`, `uncertain` y `manualRoute`. Cualquier otro campo se rechaza, para que no entren contenido, datos de clientes ni historial. Las fichas de `fixtures/` son ficticias.
@@ -250,8 +302,8 @@ Riesgo máximo, capacidades y disponibilidad filtran todas las rutas. Una selecc
 | --- | --- |
 | `src/cli.ts`, `src/run.ts` | CLI |
 | `src/policy.ts` | Política, sin entrada ni salida |
-| `src/adapters/` | Ficha de la tarea, inventario de T3, registro de envíos, y preparación (`t3-dispatch.ts`) y verificación (`t3-verify.ts`) del envío |
-| `src/schema.ts` | Contratos de configuración, ficha, solicitud y resultado |
+| `src/adapters/` | Ficha de la tarea, inventario de T3, lectura de cuotas (`quota.ts`), registro de envíos, y preparación (`t3-dispatch.ts`) y verificación (`t3-verify.ts`) del envío |
+| `src/schema.ts` | Contratos de configuración, ficha, cuotas, solicitud y resultado |
 | `.claude/skills/t3-router/` | Skill que une el plan, el CLI y T3 Code. `SKILL.md` cubre la preparación del plan y las reglas permanentes; `references/` contiene las instrucciones de cada etapa posterior (`implementar.md`, `informes.md` y `hallazgos.md`), que se leen al llegar a ella; `.agents/skills` la enlaza para Codex |
 | `src/global.ts` | Registro de proyectos y resolución de configuración |
 | `scripts/install-global.ts` | Instalación de los enlaces de usuario |

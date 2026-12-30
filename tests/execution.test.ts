@@ -458,3 +458,41 @@ describe("verify de subagentes", () => {
     expect(body).toMatchObject({ mode: "thread", workId: "t3r-1", requestId: "t3r-1" });
   });
 });
+
+describe("cuota", () => {
+  async function quota(remainingPercent: number) {
+    const now = Date.now();
+    return ["--quota", await write({
+      schemaVersion: 1,
+      groups: [{
+        id: "a", measuredAt: new Date(now - 1000).toISOString(), complete: true, exhausted: false,
+        windows: [{ id: "corta", remainingPercent, resetsAt: new Date(now + 3_600_000).toISOString() }],
+      }],
+      routes: [{ route: "codex-rapido", groups: ["a"] }],
+    })];
+  }
+
+  test("otro porcentaje conserva los identificadores y el bloqueo entre modos", async () => {
+    const args = await inputs();
+    for (const remaining of [90, 15]) {
+      expect((await cli("decide", ...args, ...(await quota(remaining)))).body.requestId).toBe(HISTORICAL_ID);
+    }
+    const sent = await cli("request", ...args, ...(await quota(15)), "--log", log, "--confirm", HISTORICAL_ID);
+    expect(sent.code).toBe(0);
+
+    const delegate = [...args, "--mode", "delegate"];
+    const plain = await cli("decide", ...delegate);
+    const proposal = await cli("decide", ...delegate, ...(await quota(60)));
+    expect(proposal.body.requestId).toBe(plain.body.requestId);
+    const repeated = await cli("request", ...delegate, ...(await quota(5)), "--log", log, "--confirm", proposal.body.requestId);
+    expect(repeated).toMatchObject({ code: 3, body: { status: "needs-review", previousDispatches: [{ status: "prepared" }] } });
+    expect(await readLog()).toHaveLength(1);
+  });
+
+  test("con cuota tampoco se superan los permisos del orquestador", async () => {
+    const args = await inputs({ inventory: await inventory({ runtimeMode: "approval-required" }) });
+    const { code, body } = await cli("decide", ...args, ...(await quota(90)), "--mode", "delegate");
+    expect(code).toBe(3);
+    expect(body.reason).toContain("supera el del orquestador");
+  });
+});

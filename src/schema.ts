@@ -69,9 +69,14 @@ const ruleSchema = z.strictObject({
     }),
   route: id.optional(),
   tier: tierSchema.optional(),
+  /** Con `--quota`, ordena las rutas compatibles del nivel por margen de cuota. Si falta, no se compara. */
+  quotaTieBreak: z.boolean().optional(),
   reason: id,
 }).refine(({ route, tier }) => (route === undefined) !== (tier === undefined), {
   error: "indica exactamente uno de route o tier",
+}).refine(({ quotaTieBreak, tier }) => quotaTieBreak === undefined || tier !== undefined, {
+  path: ["quotaTieBreak"],
+  error: "solo se admite en reglas con tier",
 });
 
 export const configSchema = z
@@ -178,6 +183,58 @@ export const dispatchRequestSchema = z.discriminatedUnion("tool", [
   nativeRequestSchema,
 ]);
 export type DispatchRequest = z.infer<typeof dispatchRequestSchema>;
+
+/** El mensaje de Zod cita el nombre del campo sobrante, que aquí puede ser un dato privado. */
+const quotaObject = <T extends z.core.$ZodLooseShape>(shape: T) =>
+  z.strictObject(shape, { error: ({ code }) => (code === "unrecognized_keys" ? "hay campos no admitidos" : undefined) });
+
+const instant = z.iso.datetime({ offset: true });
+
+const quotaGroupSchema = quotaObject({
+  id,
+  /** Hora en que se midió el dato, no la de su exportación. */
+  measuredAt: instant,
+  /** `false` si falta alguna ventana o puede aplicarse otro límite que no se pudo identificar. */
+  complete: z.boolean(),
+  /** El proveedor declara alcanzado el límite, sea cual sea el porcentaje. */
+  exhausted: z.boolean(),
+  windows: z.array(quotaObject({ id, remainingPercent: z.number().min(0).max(100), resetsAt: instant })),
+});
+
+/**
+ * Lectura de cuotas para `--quota`. Cada grupo es un saldo; las rutas que lo comparten lo citan por su ID.
+ * Una ruta sin asociación no tiene lectura: nunca se deduce de su instancia o modelo.
+ */
+export const quotaSnapshotSchema = quotaObject({
+  schemaVersion: z.literal(1),
+  groups: z.array(quotaGroupSchema),
+  routes: z.array(quotaObject({ route: id, groups: z.array(id).min(1) })),
+}).superRefine(({ groups, routes }, ctx) => {
+  const groupIds = new Set<string>();
+  groups.forEach((group, index) => {
+    if (groupIds.has(group.id)) ctx.addIssue({ code: "custom", path: ["groups", index, "id"], message: "grupo duplicado" });
+    groupIds.add(group.id);
+    // Dos lecturas de la misma ventana se contradicen: tomar la menor podría inventar un agotamiento.
+    const windowIds = new Set<string>();
+    group.windows.forEach((window, position) => {
+      if (windowIds.has(window.id)) {
+        ctx.addIssue({ code: "custom", path: ["groups", index, "windows", position, "id"], message: "ventana duplicada" });
+      }
+      windowIds.add(window.id);
+    });
+  });
+  const routeIds = new Set<string>();
+  routes.forEach((entry, index) => {
+    if (routeIds.has(entry.route)) ctx.addIssue({ code: "custom", path: ["routes", index, "route"], message: "ruta duplicada" });
+    routeIds.add(entry.route);
+    entry.groups.forEach((group, position) => {
+      if (!groupIds.has(group)) {
+        ctx.addIssue({ code: "custom", path: ["routes", index, "groups", position], message: "grupo inexistente" });
+      }
+    });
+  });
+});
+export type QuotaSnapshot = z.infer<typeof quotaSnapshotSchema>;
 
 const count = z.int().nonnegative();
 
