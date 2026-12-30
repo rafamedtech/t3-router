@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as z from "zod";
 import { InputError, readJson, readText, realDirectory } from "./files.ts";
@@ -72,11 +72,58 @@ async function effective(entry: Project, local: z.infer<typeof overrides> = {}) 
   });
 }
 
+const within = (parent: string, path: string) => {
+  const rel = relative(parent, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`);
+};
+
 async function registrationFor(root: string) {
   return (await projects()).filter((item) => {
-    const rel = relative(item.root, root);
-    return !rel || (item.children && rel !== ".." && !rel.startsWith(`..${sep}`));
+    return item.root === root || (item.children && within(item.root, root));
   }).sort((a, b) => b.root.length - a.root.length)[0];
+}
+
+/**
+ * Raíz del worktree enlazado de Git que contiene `cwd` y la de su checkout principal. Solo lee archivos.
+ * El repositorio principal debe apuntar de vuelta al worktree: un `.git` copiado o escrito a mano no
+ * hereda el registro ni sus permisos.
+ */
+async function linkedWorktree(cwd: string) {
+  let top = cwd;
+  while (!(await exists(join(top, ".git")))) {
+    if (dirname(top) === top) return undefined;
+    top = dirname(top);
+  }
+  const dotGit = join(top, ".git");
+  if (!(await lstat(dotGit)).isFile()) return undefined;
+  const pointer = /^gitdir: (.+)/.exec(await readText(dotGit, "el enlace del worktree"))?.[1];
+  if (!pointer) return undefined;
+  const link = resolve(top, pointer.trimEnd());
+  // Un submódulo también usa un archivo `.git`, pero su carpeta no tiene `gitdir`.
+  const reference = join(link, "gitdir");
+  // Un enlace simbólico permitiría leer otro archivo como si fuera la referencia de Git.
+  if (!(await exists(reference)) || !(await lstat(reference)).isFile()) return undefined;
+  const admin = await realpath(link);
+  const common = dirname(dirname(admin));
+  if (basename(dirname(admin)) !== "worktrees" || basename(common) !== ".git") return undefined;
+  // Git guarda rutas reales. Se compara el texto sin usarlo como ruta: un error no puede repetirlo.
+  const back = (await readText(join(admin, "gitdir"), "el enlace del worktree")).trimEnd();
+  if (resolve(admin, back) !== dotGit) return undefined;
+  return { top, main: dirname(common) };
+}
+
+/**
+ * Carpeta desde la que se resuelve el proyecto. Un worktree sin registro ni configuración propios usa la
+ * ruta equivalente de su checkout principal, que puede no existir allí.
+ */
+async function projectRoot(cwd: string) {
+  const root = await realDirectory(cwd, "el proyecto");
+  if ((await exists(join(root, localName))) || (await registrationFor(root))) return root;
+  const tree = await linkedWorktree(root);
+  if (!tree || (await exists(join(tree.top, localName)))) return root;
+  // Un registro entre la raíz del worktree y la carpeta actual también es propio, aunque esté desactivado.
+  if ((await projects()).some((item) => within(tree.top, item.root) && within(item.root, root))) return root;
+  return join(tree.main, relative(tree.top, root));
 }
 
 const manifest = z.strictObject({
@@ -108,8 +155,8 @@ async function userExtensions() {
 }
 
 async function extensions() {
-  const cwd = await realDirectory(process.cwd(), "el proyecto");
-  const config = await resolveConfig(undefined, cwd);
+  const cwd = await projectRoot(process.cwd());
+  const config = await configAt(cwd);
   const entry = await registrationFor(cwd);
   const root = entry?.enabled && entry.project === config.project ? entry.root : cwd;
   const documents = await userExtensions();
@@ -123,7 +170,10 @@ async function extensions() {
 
 export async function resolveConfig(explicit?: string, cwd = process.cwd()): Promise<Config> {
   if (explicit !== undefined) return readJson(explicit, configSchema, "la configuración");
-  const root = await realDirectory(cwd, "el proyecto");
+  return configAt(await projectRoot(cwd));
+}
+
+async function configAt(root: string): Promise<Config> {
   const path = join(root, localName);
   const local = await exists(path) ? await readJson(path, localFields, "la configuración local") : undefined;
   // Los archivos completos históricos conservan su comportamiento incluso sin instalación global.
